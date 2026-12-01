@@ -41,6 +41,80 @@ except urllib.error.HTTPError:
   echo "pip index: $PIP_INDEX_URL"
 }
 
+# Temporary diagnostics for the A2 setup-stage hangs (PR #316). Enabled only
+# with DS_CI_DIAG=1; every probe is read-only and prints to the job log.
+ci_diag_snapshot() {
+  [[ "${DS_CI_DIAG:-}" == 1 ]] || return 0
+  echo "diag: ---- container snapshot ----"
+  echo "diag: nproc=$(nproc) os.cpu_count=$(python -c 'import os; print(os.cpu_count())')"
+  for f in /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpu/cpu.cfs_quota_us /sys/fs/cgroup/cpu/cpu.cfs_period_us /sys/fs/cgroup/cpuset.cpus.effective /sys/fs/cgroup/cpuset/cpuset.cpus; do
+    [[ -r "$f" ]] && echo "diag: $f = $(cat "$f")"
+  done
+  echo "diag: memlock = $(ulimit -Sl)/$(ulimit -Hl) KiB, nofile = $(ulimit -Sn)"
+  df -h /dev/shm /tmp 2>/dev/null | sed 's/^/diag: /'
+  mount | grep -E ' /dev/shm | /tmp ' | sed 's/^/diag: /'
+  grep -E 'MemTotal|MemAvailable|HugePages_Total|HugePages_Free|Hugepagesize' /proc/meminfo | sed 's/^/diag: /'
+  npu-smi info 2>&1 | sed 's/^/diag: npu-smi: /'
+  echo "diag: env OMP_NUM_THREADS=${OMP_NUM_THREADS:-<unset>} KMP_AFFINITY=${KMP_AFFINITY:-<unset>} ASCEND_RT_VISIBLE_DEVICES=${ASCEND_RT_VISIBLE_DEVICES:-<unset>}"
+  echo "diag: ---- end snapshot ----"
+}
+
+# Print where the given PID (and its children) are blocked in the kernel.
+ci_diag_stack() {
+  local pid="$1"
+  for p in "$pid" $(pgrep -P "$pid" 2>/dev/null); do
+    [[ -r "/proc/$p/status" ]] || continue
+    echo "diag: pid=$p state=$(awk '/^State:/{print $2,$3}' "/proc/$p/status") wchan=$(cat "/proc/$p/wchan" 2>/dev/null) threads=$(awk '/^Threads:/{print $2}' "/proc/$p/status") cmd=$(tr '\0' ' ' < "/proc/$p/cmdline" | cut -c1-120)"
+    [[ -r "/proc/$p/stack" ]] && cat "/proc/$p/stack" 2>/dev/null | sed "s/^/diag:   stack: /"
+    cat "/proc/$p/status" 2>/dev/null | grep -E '^(voluntary|nonvolunary)_ctxt_switches' | tr '\n' ' ' | sed 's/^/diag:   /'; echo
+  done
+}
+
+# Background watcher: every DS_CI_DIAG_INTERVAL seconds dump the stack of the
+# newest python process group until DS_CI_DIAG_STOP appears. Start it right
+# before the step under test so it observes that step only.
+ci_diag_watch_start() {
+  [[ "${DS_CI_DIAG:-}" == 1 ]] || return 0
+  rm -f /tmp/ds_ci_diag_stop
+  (
+    interval="${DS_CI_DIAG_INTERVAL:-30}"
+    while [[ ! -e /tmp/ds_ci_diag_stop ]]; do
+      [[ -n "${CI_DIAG_TARGET_PID:-}" ]] && ci_diag_stack "$CI_DIAG_TARGET_PID"
+      echo "diag: $(date -u +%H:%M:%S) --- tick ---"
+      sleep "$interval"
+    done
+  ) &
+  CI_DIAG_WATCH_PID=$!
+  echo "diag: watcher pid=$CI_DIAG_WATCH_PID interval=${DS_CI_DIAG_INTERVAL:-30}s"
+}
+
+ci_diag_watch_stop() {
+  [[ "${DS_CI_DIAG:-}" == 1 ]] || return 0
+  touch /tmp/ds_ci_diag_stop
+  [[ -n "${CI_DIAG_WATCH_PID:-}" ]] && wait "$CI_DIAG_WATCH_PID" 2>/dev/null
+}
+
+ci_diag_python() {
+  # Run a python heredoc with unbuffered stdout and a stack watcher.
+  [[ "${DS_CI_DIAG:-}" == 1 ]] || { python "$@"; return $?; }
+  # A backgrounded process no longer reads the heredoc from stdin, so
+  # materialize the script first (before any probe could touch stdin) and
+  # run it by path.
+  local script
+  script="$(mktemp /tmp/ds_ci_diag_XXXX.py)"
+  cat > "$script"
+  ci_diag_snapshot
+  python -u "$script" &
+  CI_DIAG_TARGET_PID=$!
+  export CI_DIAG_TARGET_PID
+  ci_diag_watch_start
+  wait "$CI_DIAG_TARGET_PID"
+  local rc=$?
+  ci_diag_watch_stop
+  rm -f "$script"
+  return $rc
+}
+
 ensure_torch_stack() {
   if python -c "
 import torch, torch_npu
@@ -239,6 +313,7 @@ PY
 
 setup_deepspeed() {
   install_deepspeed_source
+  ci_diag_snapshot
   echo "installing dependencies from the HelloDeepSpeed and CIFAR requirements baselines"
   PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple" \
     python -m pip install "tokenizers>=0.22.0,<0.23" "transformers<5" datasets \
@@ -614,20 +689,34 @@ setup_ds_superoffload() {
   export ALPACA_DATASET_DIR="$GITHUB_WORKSPACE/.ci/deepspeed-fixtures/alpaca-parquet"
   mkdir -p "$ALPACA_DATASET_DIR"
   echo "ALPACA_DATASET_DIR=$ALPACA_DATASET_DIR" >> "$GITHUB_ENV"
-  python - <<'PY'
+  ci_diag_python - <<'PY'
 import importlib.util
 import json
 import logging
 import os
 from pathlib import Path
 import sys
+import time as _diag_t
 
+print("diag: importing datasets", flush=True)
 import datasets
+_diag_t0 = _diag_t.time()
+print("diag: importing torch_npu", flush=True)
 import torch_npu
+print(f"diag: torch_npu imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing transformers", flush=True)
 import transformers
+print(f"diag: transformers imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing wandb", flush=True)
 import wandb
 from datasets import Dataset, load_dataset
+print(f"diag: wandb+datasets imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing deepspeed.ops.op_builder", flush=True)
 from deepspeed.ops.op_builder import CPUAdamBuilder
+print(f"diag: deepspeed.ops.op_builder imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
 
 rows = json.loads(Path(os.environ["ALPACA_CI_PATH"]).read_text())
 if len(rows) != 16 or any(set(row) != {"instruction", "input", "output"} for row in rows):
@@ -688,15 +777,30 @@ setup_ds_zenflow() {
     "numpy>=1.21.0" tabulate pandas ninja
   echo "installing C++ build tools for upstream ZenFlow CPU Adam"
   apt-get install -y build-essential
-  python - <<'PY'
+  ci_diag_python - <<'PY'
+print("diag: importing datasets", flush=True)
 import datasets
+print("diag: importing numpy/pandas/tabulate", flush=True)
 import numpy
 import pandas
 import tabulate
+import time as _diag_t
+_diag_t0 = _diag_t.time()
+print("diag: importing torch_npu", flush=True)
 import torch_npu
+print(f"diag: torch_npu imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing transformers", flush=True)
 import transformers
+print(f"diag: transformers imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing deepspeed.ops.adam", flush=True)
 from deepspeed.ops.adam import DeepSpeedCPUAdam
+print(f"diag: deepspeed.ops.adam imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing deepspeed.ops.op_builder", flush=True)
 from deepspeed.ops.op_builder import CPUAdamBuilder
+print(f"diag: deepspeed.ops.op_builder imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
 
 builder = CPUAdamBuilder()
 print("checking ZenFlow CPU Adam extension:", type(builder).__name__)
@@ -757,15 +861,31 @@ setup_ds_pin_memory() {
   memlock_hard="$(ulimit -Hl)"
   ulimit -Sl "$memlock_hard"
   echo "pin-memory shell memlock soft/hard KiB: $(ulimit -Sl)/$memlock_hard"
-  python - <<'PY'
+  ci_diag_python - <<'PY'
 import os
+print("diag: importing resource", flush=True)
 import resource
-
+print("diag: importing torch", flush=True)
+import time as _diag_t
+_diag_t0 = _diag_t.time()
 import torch
+print(f"diag: torch imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing torch_npu", flush=True)
 import torch_npu
+print(f"diag: torch_npu imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing deepspeed.accelerator", flush=True)
 from deepspeed.accelerator import get_accelerator
+print(f"diag: deepspeed.accelerator imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing deepspeed.ops.op_builder", flush=True)
 from deepspeed.ops.op_builder import CPUAdamBuilder, PinMemoryBuilder
+print(f"diag: deepspeed.ops.op_builder imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
+_diag_t0 = _diag_t.time()
+print("diag: importing deepspeed.utils.pin_memory", flush=True)
 from deepspeed.utils.pin_memory import get_native_pinned_memory
+print(f"diag: deepspeed.utils.pin_memory imported in {_diag_t.time() - _diag_t0:.1f}s", flush=True)
 
 # Never increase the container's hard limit or require extra privileges.
 soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)

@@ -165,6 +165,30 @@ run_cifar_moe() (
   source "$LAUNCH_PATH"
 )
 
+run_hello_deepspeed() (
+  require_visible_devices 1 '0'
+  export ASCEND_RT_VISIBLE_DEVICES="$(first_visible_devices 1)"
+  echo "running upstream run_ds.sh on device $ASCEND_RT_VISIBLE_DEVICES"
+
+  # run_ds.sh hardcodes --bind_cores_to_rank, which sizes OMP_NUM_THREADS from
+  # the host CPU count visible in the container and pins the rank to all cores.
+  # Shared CI runners do not get that many cores; drop only that one flag.
+  deepspeed() {
+    local -a args=(--master_port "$(master_port_for 1)")
+    local arg
+    for arg in "$@"; do
+      if [[ "${LAUNCHER:-}" == deepspeed-no-core-binding && "$arg" == --bind_cores_to_rank ]]; then
+        echo "skipping upstream CPU core binding for the CI runner"
+        continue
+      fi
+      args+=("$arg")
+    done
+    command deepspeed "${args[@]}" "${EXTRA_ARGS[@]}"
+  }
+
+  source "$LAUNCH_PATH"
+)
+
 run_cifar_prmoe() {
   require_visible_devices 2 '0,1'
   local devices
@@ -1152,6 +1176,10 @@ PY
     ;;
   training/cifar/run_ds_moe.sh)
     run_cifar_moe
+    exit 0
+    ;;
+  training/HelloDeepSpeed/run_ds.sh)
+    run_hello_deepspeed
     exit 0
     ;;
   training/cifar/run_ds_prmoe.sh)

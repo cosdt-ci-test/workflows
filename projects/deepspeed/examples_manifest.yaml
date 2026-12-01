@@ -403,6 +403,7 @@ supported:
   # RoBERTa MLM 训练；支持单卡 NPU，2 层模型/10 步验证 ZeRO-1 与 CPU offload。
   - path: training/HelloDeepSpeed/run_ds.sh
     profile: deepspeed
+    launcher: deepspeed-no-core-binding
     runner: linux-aarch64-a2-1
     image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
     a3_runner: linux-aarch64-a3-800i-2

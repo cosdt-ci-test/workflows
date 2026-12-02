@@ -227,7 +227,14 @@ run_hello_deepspeed() (
     ) &
     CI_DIAG_WATCH_PID=$!
     echo "diag: watcher pid=$CI_DIAG_WATCH_PID"
-    trap 'touch /tmp/ds_ci_diag_stop; kill "$CI_DIAG_WATCH_PID" 2>/dev/null; wait "$CI_DIAG_WATCH_PID" 2>/dev/null' EXIT
+    # Preserve the training status when terminating the diagnostic watcher.
+    trap '
+      training_status=$?
+      touch /tmp/ds_ci_diag_stop || true
+      kill "$CI_DIAG_WATCH_PID" 2>/dev/null || true
+      wait "$CI_DIAG_WATCH_PID" 2>/dev/null || true
+      exit "$training_status"
+    ' EXIT
   fi
 
   # run_ds.sh hardcodes --bind_cores_to_rank, which sizes OMP_NUM_THREADS from

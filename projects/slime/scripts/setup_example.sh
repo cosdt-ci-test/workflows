@@ -49,6 +49,8 @@ setup_qwen25_05b_fully_async() {
   bash -n "$TARGET_ROOT/$model_config"
   printf 'Upstream example commit: %s\n' "$(git -C "$TARGET_ROOT" rev-parse HEAD)"
   install_ascend_a2 "$ascend_root"
+  # OpenCV imports libGL.so.1 in the checkpoint writer subprocess.
+  apt-get install -y --no-install-recommends libgl1
 
   # The original launcher sets its own PYTHONPATH and expects Megatron here.
   ln -sT "$deps_root/Megatron-LM" /root/Megatron-LM

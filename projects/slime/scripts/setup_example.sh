@@ -1,8 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-install_ascend_a2() {
-  # Use the official quick installer with the Slime Ascend A2 Dockerfile's kernel package.
+select_sgl_kernel_bundle() {
+  local device_name
+  device_name=$(python -c 'import torch_npu; print(torch_npu.npu.get_device_name(0))')
+  case "${device_name,,}" in
+    *910b*)
+      kernel_platform=910b
+      kernel_sha256=3a91e625fdbf5f419c811ebb720af2f298ac85743a8b7799d453fcb1b0f1daa4
+      ;;
+    *910_9391*|*910c*)
+      kernel_platform=a3
+      kernel_sha256=1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97
+      ;;
+    *)
+      echo "Unsupported Ascend device for the Slime kernel bundle: $device_name" >&2
+      return 1
+      ;;
+  esac
+  printf 'Ascend device: %s, SGL kernel bundle: %s\n' "$device_name" "$kernel_platform"
+}
+
+install_ascend_runtime() {
   local ascend_commit=6ab892b2465ef2db676e683b425404e35097c292
   local ascend_root=$1
   local SLIME_ASCEND_DEPS_ROOT
@@ -20,11 +39,12 @@ install_ascend_a2() {
   printf 'Slime Ascend commit: %s\n' "$(git -C "$ascend_root" rev-parse HEAD)"
   printf 'Slime Ascend baseline: %s\n' "$(git -C "$ascend_root/slime" rev-parse HEAD)"
 
-  # Match the A2 Dockerfile and allow unset variables in the CANN/ATB environment scripts.
+  # Select the Dockerfile's kernel bundle after the installer has installed torch_npu.
   local ci_installer="$ascend_root/scripts/quick_install_ci.sh"
-  sed -e 's/-a3-aarch64[.]zip/-910b-aarch64.zip/g' \
-    -e 's/sgl-kernel-npu-a3[.]zip/sgl-kernel-npu-910b.zip/g' \
-    -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/3a91e625fdbf5f419c811ebb720af2f298ac85743a8b7799d453fcb1b0f1daa4/' \
+  sed -e '/^wget .*sgl-kernel-npu-.*-a3-aarch64[.]zip /i select_sgl_kernel_bundle' \
+    -e 's/-a3-aarch64[.]zip/-${kernel_platform}-aarch64.zip/' \
+    -e 's/sgl-kernel-npu-a3[.]zip/sgl-kernel-npu-${kernel_platform}.zip/g' \
+    -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
@@ -33,9 +53,11 @@ install_ascend_a2() {
     -e '/^cd slime\/$/a sed -i '\''/^sunabako>=0[.]1[.]2$/d'\'' requirements.txt' \
     -e '/^cd slime\/$/,$s/^pip install -e [.]$/pip install -e . pyarrow==25.0.1/' \
     "$ascend_root/scripts/quick_install.sh" > "$ci_installer"
-  # The installer uses git am when preparing its dependency checkouts.
-  GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
-    bash "$ci_installer"
+  (
+    export -f select_sgl_kernel_bundle
+    GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
+      bash "$ci_installer"
+  )
 }
 
 setup_qwen25_05b_fully_async() {
@@ -50,7 +72,7 @@ setup_qwen25_05b_fully_async() {
   bash -n "$TARGET_ROOT/$EXAMPLE_PATH"
   bash -n "$TARGET_ROOT/$model_config"
   printf 'Upstream example commit: %s\n' "$(git -C "$TARGET_ROOT" rev-parse HEAD)"
-  install_ascend_a2 "$ascend_root"
+  install_ascend_runtime "$ascend_root"
 
   # The original launcher sets its own PYTHONPATH and expects Megatron here.
   ln -sT "$deps_root/Megatron-LM" /root/Megatron-LM

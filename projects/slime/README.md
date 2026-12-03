@@ -7,3 +7,12 @@ CI 在单机四卡 Atlas A2 上运行 GitHub 上游 `v0.4.0` 中的 Qwen2.5-0.5B
 CI 从目标 GitHub checkout 取原版脚本及其模型参数文件，在适配后的 Slime 目录保持原有相对位置。CI 准备 Qwen2.5-0.5B-Instruct、Megatron checkpoint 与 DAPO-Math-17K，通过脚本原有环境变量传入路径和卡数，训练用一卡，rollout 用三卡。上游脚本负责启动 Ray 并提交训练。
 
 日志记录 GitHub 示例提交、GitCode 运行时提交及子模块基线。通过条件包括原脚本成功退出、Ray 注册四张 NPU、至少一个真实 rollout 完成且保留样本，以及训练日志中出现有限且大于零的梯度范数。
+
+## 添加用例
+
+在 `examples_manifest.yaml` 登记上游脚本路径和 `profile`。在两个入口脚本末尾的 `case` 中把该 profile 分别接到对应函数：
+
+- `scripts/setup_example.sh` 的 `setup_<profile>()` 安装该用例专用依赖，准备原版脚本、模型、数据和 checkpoint。A2 用例可复用同文件的 `install_ascend_a2()` 安装公共运行环境。
+- `scripts/run_example.sh` 的 `run_<profile>()` 使用 setup 准备的文件，设置用例启动参数，执行上游原版脚本并验收结果。
+
+当前 Qwen2.5-0.5B Fully Async 的 profile 是 `qwen25_05b_fully_async`。

@@ -4,7 +4,7 @@ scan:
     - examples/fully_async/run-qwen2.5-0.5B-fully_async.sh
 supported:
   - path: examples/fully_async/run-qwen2.5-0.5B-fully_async.sh
-    profile: slime_fully_async
+    profile: qwen25_05b_fully_async
     runner: linux-aarch64-a2-4
     image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'

@@ -1,43 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-example_path=$1
-cd "$SLIME_ROOT"
-cmp "$TARGET_ROOT/$example_path" "$example_path"
+run_qwen25_05b_fully_async() {
+  local example_path=$1
 
-set +u
-source /usr/local/Ascend/ascend-toolkit/set_env.sh
-source /usr/local/Ascend/nnal/atb/set_env.sh
-set -u
+  cd "$SLIME_ROOT"
+  cmp "$TARGET_ROOT/$example_path" "$example_path"
 
-export MODEL_DIR DATA_PATH
-export NUM_GPUS=4 ACTOR_GPUS=1 ROLLOUT_GPUS=3
-export SLIME_ACCELERATOR=npu
-export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
-export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
-export HCCL_HOST_SOCKET_PORT_RANGE=60000-60050
-export HCCL_NPU_SOCKET_PORT_RANGE=61000-61050
-python - <<'PY'
-import torch
-import torch_npu
+  set +u
+  source /usr/local/Ascend/ascend-toolkit/set_env.sh
+  source /usr/local/Ascend/nnal/atb/set_env.sh
+  set -u
+  export SLIME_ACCELERATOR=npu
 
-count = torch.npu.device_count()
-if count < 4:
-    raise SystemExit(f"Expected at least 4 visible Ascend NPUs, found {count}")
-print(f"Visible Ascend NPUs: {count}")
-PY
+  export NUM_GPUS=4 ACTOR_GPUS=1 ROLLOUT_GPUS=3
+  export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
+  export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
 
-log_path="$CI_OUTPUT_DIR/upstream-example.log"
-# Run the upstream entry point with its own Bash options and Ray submission.
-bash "$example_path" 2>&1 | tee "$log_path"
+  local log_path="$CI_OUTPUT_DIR/upstream-example.log"
+  # Run the upstream entry point with its own Bash options and Ray submission.
+  bash "$example_path" 2>&1 | tee "$log_path"
 
-ray status | tee "$CI_OUTPUT_DIR/ray-status.log"
-grep -Eq '/4(\.0+)? NPU([[:space:]]|$)' "$CI_OUTPUT_DIR/ray-status.log" || {
-  echo "Ray did not report four NPU resources" >&2
-  exit 1
-}
+  ray status | tee "$CI_OUTPUT_DIR/ray-status.log"
+  grep -Eq '/4(\.0+)? NPU([[:space:]]|$)' "$CI_OUTPUT_DIR/ray-status.log" || {
+    echo "Ray did not report four NPU resources" >&2
+    exit 1
+  }
 
-python - "$log_path" <<'PY'
+  python - "$log_path" <<'PY'
 import math
 import re
 import sys
@@ -51,3 +41,9 @@ if not any(math.isfinite(value) and value > 0 for value in map(float, grad_norms
     raise SystemExit("No training step with a finite positive gradient norm")
 print("Verified an upstream fully-async rollout and a training step")
 PY
+}
+
+case "${PROFILE:-}" in
+  qwen25_05b_fully_async) run_qwen25_05b_fully_async "$@" ;;
+  *) echo "Unknown Slime example profile: ${PROFILE:-}" >&2; exit 1 ;;
+esac

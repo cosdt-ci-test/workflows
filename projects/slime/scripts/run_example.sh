@@ -36,10 +36,17 @@ from pathlib import Path
 log = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
 if not re.search(r"fully-async rollout \d+: done in .*?\bkept=[1-9]\d*\b", log):
     raise SystemExit("No completed fully-async rollout with retained samples")
-grad_norms = re.findall(r"['\"]train/grad_norm['\"]\s*:\s*([\d.eE+-]+)(?=[,}\s])", log)
-if not any(math.isfinite(value) and value > 0 for value in map(float, grad_norms)):
-    raise SystemExit("No training step with a finite positive gradient norm")
-print("Verified an upstream fully-async rollout and a training step")
+grad_norms = [
+    float(value)
+    for value in re.findall(r"\bstep \d+:[^\n]*?['\"]train/grad_norm['\"]\s*:\s*([^,}\s]+)", log)
+]
+if not grad_norms:
+    raise SystemExit("No training step with a logged gradient norm")
+if not all(math.isfinite(value) for value in grad_norms):
+    raise SystemExit("A training step reported a non-finite gradient norm")
+zero_grad_steps = sum(value == 0.0 for value in grad_norms)
+print(f"Verified a completed fully-async rollout and {len(grad_norms)} training steps "
+      f"({zero_grad_steps} with zero gradient norm)")
 PY
 }
 

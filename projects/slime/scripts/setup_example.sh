@@ -60,6 +60,36 @@ install_ascend_runtime() {
   )
 }
 
+download_from_hf() {
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if "$@"; then
+      return 0
+    fi
+    if (( attempt < 5 )); then
+      printf 'Hugging Face download failed (attempt %d/5); retrying\n' "$attempt" >&2
+      sleep $(( attempt * 60 ))
+    fi
+  done
+  return 1
+}
+
+download_slime_model() {
+  local repo=$1
+  local destination=$2
+  if python - "$repo" "$destination" <<'PY'
+import sys
+from modelscope import snapshot_download
+
+snapshot_download(model_id=sys.argv[1], local_dir=sys.argv[2])
+PY
+  then
+    return 0
+  fi
+  printf 'ModelScope download failed for %s; falling back to Hugging Face\n' "$repo" >&2
+  download_from_hf hf download "$repo" --local-dir "$destination"
+}
+
 setup_qwen35_9b_fully_async() {
   local deps_root=/workspace
   local ascend_root="$deps_root/slime-ascend"
@@ -103,8 +133,27 @@ if count < 4:
 print(f"Visible Ascend NPUs: {count}")
 PY
 
-  hf download Qwen/Qwen3.5-9B --local-dir "$model_dir"
-  hf download --repo-type dataset zhuzilin/dapo-math-17k dapo-math-17k.jsonl --local-dir "$dataset_dir"
+  # Qwen3.5 GatedDeltaNet imports ShortConvolution from flash-linear-attention.
+  python -m pip install -q --no-deps \
+    --extra-index-url "${PIP_EXTRA_INDEX_URL:-https://repo.huaweicloud.com/ascend/repos/pypi}" \
+    triton-ascend==3.2.2
+  python -m pip install -q pybind11 psutil einops
+  python -m pip install -q --no-deps \
+    "flash-linear-attention @ git+https://github.com/fla-org/flash-linear-attention.git@e52dbc0ea19d3a40d7ab7f9eed855d2b473994d2"
+  python - <<'PY'
+import torch
+import triton
+from fla.modules import FusedRMSNormGated, ShortConvolution  # noqa: F401
+from fla.ops.gated_delta_rule import (  # noqa: F401
+    chunk_gated_delta_rule,
+    fused_recurrent_gated_delta_rule,
+)
+
+print(f"Qwen3.5 FLA stack: triton {triton.__version__}, torch {torch.__version__}")
+PY
+
+  download_slime_model Qwen/Qwen3.5-9B "$model_dir"
+  download_from_hf hf download --repo-type dataset zhuzilin/dapo-math-17k dapo-math-17k.jsonl --local-dir "$dataset_dir"
   # shellcheck source=/dev/null
   source "$model_config"
   torchrun --standalone --nproc-per-node 1 tools/convert_hf_to_torch_dist.py \
@@ -163,8 +212,8 @@ if count < 4:
 print(f"Visible Ascend NPUs: {count}")
 PY
 
-  hf download Qwen/Qwen2.5-0.5B-Instruct --local-dir "$model_dir"
-  hf download --repo-type dataset zhuzilin/dapo-math-17k dapo-math-17k.jsonl --local-dir "$dataset_dir"
+  download_slime_model Qwen/Qwen2.5-0.5B-Instruct "$model_dir"
+  download_from_hf hf download --repo-type dataset zhuzilin/dapo-math-17k dapo-math-17k.jsonl --local-dir "$dataset_dir"
   # shellcheck source=/dev/null
   source "$model_config"
   torchrun --standalone --nproc-per-node 1 tools/convert_hf_to_torch_dist.py \

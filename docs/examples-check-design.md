@@ -194,6 +194,10 @@ examples_check 装载 `scan.exclude`（字符串列表；路径内容不校验�
 
 实测效果（diffusers，2026-09-30）：原始扫描 308 条中 178 条被 exclude 条目掩盖，参与对账 130 条 → 真实缺登从 176 条收敛到 **3 条**（dreambooth×2、research_projects/sana×1）。exclude 的语义边界：**exclude 声明「这类不是 example」**（helper/自测/实现文件），**unsupported 登记「是 example 但本体系不跑」**，两者不混用。
 
+#### 2.6.3 `scan.root` 与 `scan.paths` 同时声明
+
+声明 `scan.root` 时，可用 `scan.paths` 补充相对上游仓库根目录的文件路径。脚本将目录扫描结果与显式文件合并去重，再应用 `supported`、`unsupported` 和 `scan.exclude` 的覆盖规则。显式文件可以位于扫描目录之外，其选择与 `include_extensions`、`marker` 和 `max_depth` 无关。显式文件在上游不存在或指向目录时，结果为 `error`，`detail` 以 `scan-path-missing` 开头。只声明 `scan.paths` 的项目沿用第 7 行的 `skipped` 行为。
+
 ### 2.7 与既有模块的关系
 
 | 模块 | 职责 | 与本设计的关系 |
@@ -251,7 +255,7 @@ examples_check 装载 `scan.exclude`（字符串列表；路径内容不校验�
 | `scan_repo` / `target_ref` / `ref_source` / `tree_sha` | 实际扫描的仓库、对账 ref（release tag 或分支名）、ref 解析路径（`release` / `default-branch`）、树 SHA（可追溯性）；skipped 时对账 ref 三项为空（未采集） |
 | `missing_paths` | 上游有、清单未覆盖的对账单位（判红依据，全量列出） |
 | `stale_paths` | 掩盖条目（supported / unsupported / exclude）中上游已无对应者（提示，不判红） |
-| `detail` | error 的细分原因（config / fetch-failed / scan-root-missing）或 skipped 的原因，含具体信息 |
+| `detail` | error 的细分原因（config / fetch-failed / scan-root-missing / scan-path-missing）或 skipped 的原因，含具体信息 |
 
 schema 落盘为 `schemas/examples_check_result.schema.json`（draft-07，与 `result.schema.json` 同风格），CI 内用 check-jsonschema 校验后再上传 artifact。
 
@@ -285,7 +289,7 @@ jobs:
 | 1 | 清单 YAML 不可解析 / unsupported 或 exclude 含非字符串 / thin workflow 缺 upstream_repo / scan 配置非法（unit、max_depth、include_extensions 等结构性错误，含声明了 root 但 files/mixed 缺 include_extensions） | `error`（config） |
 | 2 | 采集 2 次尝试均失败 | `error`（fetch-failed） |
 | 3 | scan 段未声明 `root`（整体缺失或只有 `scan.paths`）——上游无用例或显式选择不覆盖 | `skipped` |
-| 4 | scan root 在扫描仓不存在 | `error`（scan-root-missing） |
+| 4 | scan root 在扫描仓不存在，或同时声明的 `scan.paths` 指向缺失文件或目录 | `error`（scan-root-missing / scan-path-missing） |
 | 5 | `missing ≠ ∅` | `failed` |
 | 6 | 其余 | `success` |
 

@@ -60,12 +60,13 @@ install_ascend_runtime() {
   )
 }
 
-setup_qwen25_05b_fully_async() {
+setup_fully_async() {
   local deps_root=/workspace
   local ascend_root="$deps_root/slime-ascend"
   local slime_root="$ascend_root/slime"
-  local model_config=scripts/models/qwen2.5-0.5B.sh
-  local model_dir="$GITHUB_WORKSPACE/slime-assets/Qwen2.5-0.5B-Instruct"
+  local model_config="scripts/models/$1.sh"
+  local model_dir="$GITHUB_WORKSPACE/slime-assets/$2"
+  local model_repo="Qwen/$2"
   local dataset_dir="$GITHUB_WORKSPACE/slime-assets/dapo-math-17k"
   local data_path="$dataset_dir/dapo-math-17k.jsonl"
 
@@ -78,7 +79,7 @@ setup_qwen25_05b_fully_async() {
   ln -sT "$deps_root/Megatron-LM" /root/Megatron-LM
   local site_packages
   site_packages=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
-  printf '%s\n' "$deps_root/Megatron-Bridge/src" > "$site_packages/slime_fully_async.pth"
+  printf '%s\n' "$deps_root/Megatron-Bridge/src" > "$site_packages/slime_\${PROFILE}.pth"
 
   cd "$slime_root"
   # Preserve the relative layout used by the upstream launcher.
@@ -103,7 +104,7 @@ if count < 4:
 print(f"Visible Ascend NPUs: {count}")
 PY
 
-  hf download Qwen/Qwen2.5-0.5B-Instruct --local-dir "$model_dir"
+  hf download "$model_repo" --local-dir "$model_dir"
   hf download --repo-type dataset zhuzilin/dapo-math-17k dapo-math-17k.jsonl --local-dir "$dataset_dir"
   # shellcheck source=/dev/null
   source "$model_config"
@@ -121,6 +122,11 @@ PY
 }
 
 case "${1:-}" in
-  qwen25_05b_fully_async) setup_qwen25_05b_fully_async ;;
+  qwen25_05b_fully_async)
+    setup_fully_async qwen2.5-0.5B Qwen2.5-0.5B-Instruct
+    ;;
+  qwen35_9b_fully_async)
+    setup_fully_async qwen3.5-9B Qwen3.5-9B
+    ;;
   *) echo "Unknown Slime example profile: ${1:-}" >&2; exit 1 ;;
 esac

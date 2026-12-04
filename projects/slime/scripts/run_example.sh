@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-run_qwen25_05b_fully_async() {
+run_fully_async() {
   local example_path=$1
 
   cd "$SLIME_ROOT"
@@ -13,7 +13,7 @@ run_qwen25_05b_fully_async() {
   set -u
   export SLIME_ACCELERATOR=npu
 
-  export NUM_GPUS=4 ACTOR_GPUS=1 ROLLOUT_GPUS=3
+  export NUM_GPUS=4 ACTOR_GPUS=$1 ROLLOUT_GPUS=$2
   export RAY_OVERRIDE_RESOURCES='{"GPU":0,"NPU":4}'
   export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
   export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
@@ -52,6 +52,11 @@ PY
 }
 
 case "${PROFILE:-}" in
-  qwen25_05b_fully_async) run_qwen25_05b_fully_async "$@" ;;
+  qwen25_05b_fully_async)
+    run_fully_async "$@" 1 3
+    ;;
+  qwen35_9b_fully_async)
+    run_fully_async "$@" 2 2
+    ;;
   *) echo "Unknown Slime example profile: ${PROFILE:-}" >&2; exit 1 ;;
 esac

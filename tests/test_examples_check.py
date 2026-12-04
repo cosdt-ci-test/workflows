@@ -203,27 +203,19 @@ class ScanReplayTests(unittest.TestCase):
             self.assertEqual(ec.scan_units(root, cfg),
                              ['examples/a.py', 'examples/x/nested/b.py'])
 
-    def test_directories_unit_requires_marker(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            make_tree(root, [
-                'examples/cli/CMakeLists.txt', 'examples/nope/x.py'])
-            cfg = ec.build_scan_config({
-                'root': 'examples', 'unit': 'directories'})
-            self.assertEqual(ec.scan_units(root, cfg), ['examples/cli'])
+    def test_directory_and_mixed_scans_skip_without_fetching(self) -> None:
+        def unexpected_fetch(repo: str, branch: str) -> dict:
+            raise AssertionError('retired scan modes must not fetch')
 
-    def test_mixed_unit_unions_dirs_and_depth_limited_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            make_tree(root, [
-                'examples/cli/keep.txt', 'examples/python/deep.py',
-                'examples/server.py', 'examples/run.sh', 'examples/skip.txt'])
-            cfg = ec.build_scan_config({
-                'root': 'examples', 'unit': 'mixed', 'max_depth': 1,
-                'include_extensions': ['.sh', '.py']})
-            self.assertEqual(ec.scan_units(root, cfg), [
-                'examples/cli', 'examples/python',
-                'examples/run.sh', 'examples/server.py'])
+            for unit in ('directories', 'mixed'):
+                with self.subTest(unit=unit):
+                    manifest = write_manifest(
+                        Path(tmp), f'scan:\n  root: examples\n  unit: {unit}\n')
+                    result = ec.check_project('demo', {'upstream_repo': 'org/demo'},
+                                              manifest, unexpected_fetch)
+                    self.assertEqual(result['status'], 'skipped')
+                    self.assertIn(f'scan.unit={unit}', result['detail'])
 
     def test_explicit_empty_root_means_repo_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

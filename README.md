@@ -26,11 +26,13 @@ projects/<project>/                  # 该项目的清单、fixture、专用脚�
 2. examples 看护写一个调用共享引擎 [examples-template.yml](.github/workflows/examples-template.yml) 的薄触发器（参考 [ray-examples.yml](.github/workflows/ray-examples.yml)，引擎设计见 [docs/examples-guard-engine.md](docs/examples-guard-engine.md)）。触发靠流水线里的 monitor job 定时轮询上游（见设计文档「要求 2」），不需要在上游或其他仓库部署任何东西。
 3. 需要看护 Quick Start 文档时，请参考 [templates/project-quick-start.yml](templates/project-quick-start.yml)。
 4. 在 `projects.yaml` 注册该项目。
-5. 建 `projects/<project>/` 目录。用 `scripts/bootstrap_manifest.py --target-root <checkout> --output projects/<project>/examples_manifest.yaml --supported <path>` 生成清单（扫描目录、扩展名可用 `--scan-root` / `--include-extension` 调整；C++ 目录型 example 加 `--unit directories`），再手工补全 supported 条目的 profile / runner / npu_devices / image / timeout_minutes（必填：example 流水线按这些字段调度 setup 例程、runner、卡、容器镜像和超时；overlay_args 可选；path 不是启动文件时再写 exec）。supported 为空时流水线只做清单比对，不跑 example。
+5. 建 `projects/<project>/` 目录。用 `scripts/bootstrap_manifest.py --target-root <checkout> --output projects/<project>/examples_manifest.yaml --supported <path>` 生成清单（扫描目录、扩展名可用 `--scan-root` / `--include-extension` 调整），再手工补全 supported 条目的 profile / runner / npu_devices / image / timeout_minutes（必填：example 流水线按这些字段调度 setup 例程、runner、卡、容器镜像和超时；overlay_args 可选；path 不是启动文件时再写 exec）。supported 为空时流水线只做清单比对，不跑 example。
 6. 按 [docs/guarding-examples.md](docs/guarding-examples.md)「项目运行脚本契约」提供 `projects/<project>/scripts/` 下的 `setup_example.sh` 和 `run_example.sh`。
 7. 按 [docs/artifacts.md](docs/artifacts.md) 确认 artifact 名称和 `result.json` 字段。
 
 `scripts/check_supported_entries.py` 由共享引擎的 `manifest-check` job 调用：校验 supported 条目（path 在目标树上存在、调度字段齐全）并把 supported 列表写成 matrix，缺条目立即判红。它不扫描目标树；「上游新增 example、清单未登记」的发现由每日对账 workflow 承担（设计见 [docs/examples-check-design.md](docs/examples-check-design.md)）。`scripts/bootstrap_manifest.py` 只在接入时离线使用，CI 不调用。
+
+每日对账按 `scan.include_extensions` 递归查找文件，也可用 `scan.paths` 补充具体文件。仍声明 `scan.unit: directories` 或 `mixed` 的清单会在报告中标为 `skipped`，待迁移到文件后缀扫描。
 
 ## Artifact
 

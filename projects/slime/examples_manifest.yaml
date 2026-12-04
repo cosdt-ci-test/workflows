@@ -1,8 +1,47 @@
 version: 1
 scan:
-  paths:
-    - examples/fully_async/run-qwen2.5-0.5B-fully_async.sh
-    - examples/fully_async/run-qwen3.5-9B-fully_async.sh
+  root: examples
+  include_extensions: ['.sh', '.py']
+  # paths:
+  #   - scripts/low_precision/run-kimi-k2-Thinking-int4.sh
+  #   - scripts/low_precision/run-moonlight-16B-A3B-int4.sh
+  #   - scripts/low_precision/run-qwen3-235B-A22B-int4.sh
+  #   - scripts/low_precision/run-qwen3-30B-A3B-int4.sh
+  #   - scripts/low_precision/run-qwen3-30b-a3b-fp8.sh
+  #   - scripts/low_precision/run-qwen3-4b-fp8.sh
+  #   - scripts/run-qwen2.5-0.5B-reproducibility.sh
+  exclude:
+    - examples/__init__.py
+    - examples/geo3k_vlm_multi_turn/__init__.py
+    - examples/multi_agent/__init__.py
+    - examples/strands_sglang/__init__.py
+    - examples/coding_agent_rl/generate.py
+    - examples/coding_agent_rl/swe.py
+    - examples/geo3k_vlm_multi_turn/base_env.py
+    - examples/geo3k_vlm_multi_turn/env_geo3k.py
+    - examples/geo3k_vlm_multi_turn/rollout.py
+    - examples/multi_agent/agent_system.py
+    - examples/multi_agent/prompts.py
+    - examples/multi_agent/rollout_with_multi_agents.py
+    - examples/retool/generate_with_retool.py
+    - examples/retool/rl_data_preprocess.py
+    - examples/retool/sft_data_processing.py
+    - examples/retool/tool_sandbox.py
+    - examples/search-r1/generate_with_search.py
+    - examples/search-r1/google_search_server.py
+    - examples/search-r1/local_dense_retriever/download.py
+    - examples/search-r1/local_dense_retriever/retrieval_server.py
+    - examples/search-r1/local_search_server.py
+    - examples/search-r1/qa_em_format.py
+    - examples/strands_sglang/generate_with_strands.py
+    - examples/strands_sglang/subprocess_interpreter.py
+    - examples/tau-bench/generate_with_tau.py
+    - examples/tau-bench/openai_tool_adapter.py
+    - examples/tau-bench/sglang_tool_parser.py
+    - examples/tau-bench/tau1_mock.py
+    - examples/tau-bench/token_delta.py
+    - examples/tau-bench/trainable_agents.py
+    - examples/train_infer_mismatch_helper/mis.py
 supported:
   - path: examples/fully_async/run-qwen2.5-0.5B-fully_async.sh
     profile: qwen25_05b_fully_async
@@ -20,3 +59,33 @@ supported:
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
     timeout_minutes: 300
+
+unsupported:
+  # Multi-node coding-agent RL with external sandbox services.
+  - examples/coding_agent_rl/run_qwen36_35b_a3b_swe_8nodes.sh
+  # Non-colocated 16-device trainer plus 16-device rollout with shared storage.
+  - examples/delta_weight_sync/run-glm4.7-30B-A3B-delta.sh
+  # Eight-device Qwen3-4B, fixed paths, and 3000-rollout training/evaluation.
+  - examples/eval_multi_task/multi_task.sh
+  # Eight-device Qwen3.5-35B-A3B vision-language training with fixed paths.
+  - examples/geo3k_vlm/run_geo3k_qwen35.sh
+  # Qwen3.5-35B-A3B multi-turn visual training with fixed paths and 3000 rollouts.
+  - examples/geo3k_vlm_multi_turn/run_geo3k_vlm_multi_turn.py
+  # Eight-device Qwen3-30B-A3B, fixed paths, and 3000-rollout multi-agent training.
+  - examples/multi_agent/run-qwen3-30B-A3B-multi-agent.sh
+  # Eight-device Qwen3-8B OPD, fixed paths, and 300-rollout training.
+  - examples/on_policy_distillation/run-qwen3-8B-opd-megatron.sh
+  # The teacher service uses CUDA_VISIBLE_DEVICES and fixed model paths.
+  - examples/on_policy_distillation/run-qwen3-8B-opd.sh
+  # Fixed Qwen3-4B paths and 3000-rollout ReTool training/evaluation.
+  - examples/retool/retool_qwen3_4b_rl.sh
+  # Fixed eight-device SFT launcher, external SFT checkpoint and three epochs.
+  - examples/retool/retool_qwen3_4b_sft.sh
+  # Fixed eight-device Qwen2.5-3B launcher, retrieval service and 3000 rollouts.
+  - examples/search-r1/run_qwen2.5_3B.sh
+  # Fixed eight-device Qwen3-8B launcher and 3000-rollout agent training.
+  - examples/strands_sglang/strands_qwen3_8b.sh
+  # External user-simulator credentials, retail task data and 500 rollouts.
+  - examples/tau-bench/run_qwen3_4B.sh
+  # Fixed eight-device Qwen3-4B launcher and 3000-rollout MIS training.
+  - examples/train_infer_mismatch_helper/run-qwen3-4b-mis.sh

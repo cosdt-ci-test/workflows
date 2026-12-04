@@ -1,27 +1,5 @@
 #!/usr/bin/env python3
-"""Daily reconciliation of upstream example trees against examples_manifest.yaml.
-
-Design: docs/examples-check-design.md (single spec source, §2.6).
-
-Per project (source of truth = the thin workflow that actually runs, never
-projects.yaml): resolve the reconciliation ref exactly like the examples
-engine does (latest release, falling back to the workflow's default_branch;
-split-mode examples repos always follow their default branch), fetch the
-repo tree via the GitHub Trees API (retry once, then error), materialize a
-path skeleton, replay the manifest's scan section, and reconcile:
-
-    covering = supported paths (minus source: project) + unsupported
-               strings + scan.exclude     (one literal-path rule for all)
-    missing  = scanned units covered by nothing   -> failed (red)
-    stale    = covering entries matching nothing  -> info only
-
-Statuses: success / failed / error (config | fetch-failed |
-scan-root-missing) / skipped (no scan root declared). Exit code: 0 when
-every project is success/skipped, 1 when any failed/error, 2 on fatal
-usage/registry problems.
-
-Requires PyYAML; curl and git for the fetch layer.
-"""
+"""Check upstream examples against examples_manifest.yaml."""
 from __future__ import annotations
 
 import argparse
@@ -32,7 +10,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import yaml
 
@@ -62,6 +40,10 @@ class FetchError(Exception):
 
 class ScanRootMissing(Exception):
     """Declared scan root absent upstream -> error(scan-root-missing)."""
+
+
+class ScanPathMissing(Exception):
+    """Explicit scan file absent upstream -> error(scan-path-missing)."""
 
 
 # ---------------------------------------------------------------------------
@@ -144,6 +126,16 @@ def build_scan_config(scan: dict) -> dict | None:
     extensions: tuple[str, ...] | None = None
     if unit in ('files', 'mixed'):
         extensions = _normalize_extensions(scan.get('include_extensions'))
+    paths = scan.get('paths', [])
+    if not isinstance(paths, list):
+        raise ConfigError('scan.paths must be a list of file paths')
+    for value in paths:
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError('scan.paths entries must be non-empty strings')
+        path = PurePosixPath(value)
+        if (not path.parts or path.is_absolute() or '..' in path.parts
+                or path.as_posix() != value or '\\' in value or PureWindowsPath(value).drive):
+            raise ConfigError(f'scan.paths requires a repository-relative file path: {value!r}')
     exclude = scan.get('exclude') or []
     if not isinstance(exclude, list) or not all(
             isinstance(item, str) for item in exclude):
@@ -154,6 +146,7 @@ def build_scan_config(scan: dict) -> dict | None:
         'marker': marker,
         'max_depth': max_depth,
         'include_extensions': extensions or (),
+        'paths': paths,
         'exclude': exclude,
     }
 
@@ -246,6 +239,10 @@ def scan_units(repo_root: Path, cfg: dict) -> list[str]:
     else:
         found = _file_units(examples_root, repo_root, cfg['include_extensions'],
                             None)
+    missing = sorted({path for path in cfg['paths'] if not (repo_root / path).is_file()})
+    if missing:
+        raise ScanPathMissing(', '.join(missing))
+    found.extend(cfg['paths'])
     return sorted(set(found))
 
 
@@ -428,6 +425,9 @@ def check_project(project: str, info: dict, manifest_path: Path,
             units = scan_units(root, cfg)
         except ScanRootMissing as exc:
             result['detail'] = f'scan-root-missing: {exc}'
+            return result
+        except ScanPathMissing as exc:
+            result['detail'] = f'scan-path-missing: {exc}'
             return result
     result['scanned_count'] = len(units)
     outcome = reconcile(units, recorded, cfg['exclude'])

@@ -2,14 +2,14 @@ version: 1
 scan:
   root: examples
   include_extensions: ['.sh', '.py']
-  # paths:
-  #   - scripts/low_precision/run-kimi-k2-Thinking-int4.sh
-  #   - scripts/low_precision/run-moonlight-16B-A3B-int4.sh
-  #   - scripts/low_precision/run-qwen3-235B-A22B-int4.sh
-  #   - scripts/low_precision/run-qwen3-30B-A3B-int4.sh
-  #   - scripts/low_precision/run-qwen3-30b-a3b-fp8.sh
-  #   - scripts/low_precision/run-qwen3-4b-fp8.sh
-  #   - scripts/run-qwen2.5-0.5B-reproducibility.sh
+  paths:
+    - scripts/low_precision/run-kimi-k2-Thinking-int4.sh
+    - scripts/low_precision/run-moonlight-16B-A3B-int4.sh
+    - scripts/low_precision/run-qwen3-235B-A22B-int4.sh
+    - scripts/low_precision/run-qwen3-30B-A3B-int4.sh
+    - scripts/low_precision/run-qwen3-30b-a3b-fp8.sh
+    - scripts/low_precision/run-qwen3-4b-fp8.sh
+    - scripts/run-qwen2.5-0.5B-reproducibility.sh
   exclude:
     - examples/__init__.py
     - examples/geo3k_vlm_multi_turn/__init__.py
@@ -60,32 +60,194 @@ supported:
     npu_devices: '0,1,2,3'
     timeout_minutes: 300
 
-unsupported:
-  # Multi-node coding-agent RL with external sandbox services.
-  - examples/coding_agent_rl/run_qwen36_35b_a3b_swe_8nodes.sh
-  # Non-colocated 16-device trainer plus 16-device rollout with shared storage.
-  - examples/delta_weight_sync/run-glm4.7-30B-A3B-delta.sh
-  # Eight-device Qwen3-4B, fixed paths, and 3000-rollout training/evaluation.
-  - examples/eval_multi_task/multi_task.sh
-  # Eight-device Qwen3.5-35B-A3B vision-language training with fixed paths.
-  - examples/geo3k_vlm/run_geo3k_qwen35.sh
-  # Qwen3.5-35B-A3B multi-turn visual training with fixed paths and 3000 rollouts.
-  - examples/geo3k_vlm_multi_turn/run_geo3k_vlm_multi_turn.py
-  # Eight-device Qwen3-30B-A3B, fixed paths, and 3000-rollout multi-agent training.
-  - examples/multi_agent/run-qwen3-30B-A3B-multi-agent.sh
-  # Eight-device Qwen3-8B OPD, fixed paths, and 300-rollout training.
-  - examples/on_policy_distillation/run-qwen3-8B-opd-megatron.sh
-  # The teacher service uses CUDA_VISIBLE_DEVICES and fixed model paths.
-  - examples/on_policy_distillation/run-qwen3-8B-opd.sh
-  # Fixed Qwen3-4B paths and 3000-rollout ReTool training/evaluation.
-  - examples/retool/retool_qwen3_4b_rl.sh
-  # Fixed eight-device SFT launcher, external SFT checkpoint and three epochs.
-  - examples/retool/retool_qwen3_4b_sft.sh
-  # Fixed eight-device Qwen2.5-3B launcher, retrieval service and 3000 rollouts.
-  - examples/search-r1/run_qwen2.5_3B.sh
-  # Fixed eight-device Qwen3-8B launcher and 3000-rollout agent training.
-  - examples/strands_sglang/strands_qwen3_8b.sh
-  # External user-simulator credentials, retail task data and 500 rollouts.
-  - examples/tau-bench/run_qwen3_4B.sh
-  # Fixed eight-device Qwen3-4B launcher and 3000-rollout MIS training.
-  - examples/train_infer_mismatch_helper/run-qwen3-4b-mis.sh
+  # 单步 smoke：INT4 低精度训练链路。
+  - path: scripts/low_precision/run-kimi-k2-Thinking-int4.sh
+    profile: kimi_k2_thinking_int4
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 单步 smoke：4 卡 INT4 与 DeepEP 路径。
+  - path: scripts/low_precision/run-moonlight-16B-A3B-int4.sh
+    profile: moonlight_16b_a3b_int4
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：235B INT4 启动与权重同步。
+  - path: scripts/low_precision/run-qwen3-235B-A22B-int4.sh
+    profile: qwen3_235b_a22b_int4
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 单步 smoke：30B-A3B INT4 训练。
+  - path: scripts/low_precision/run-qwen3-30B-A3B-int4.sh
+    profile: qwen3_30b_a3b_int4
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 单步 smoke：30B-A3B FP8 训练。
+  - path: scripts/low_precision/run-qwen3-30b-a3b-fp8.sh
+    profile: qwen3_30b_a3b_fp8
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 单步 smoke：4B FP8 训练。
+  - path: scripts/low_precision/run-qwen3-4b-fp8.sh
+    profile: qwen3_4b_fp8
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：确定性训练入口。
+  - path: scripts/run-qwen2.5-0.5B-reproducibility.sh
+    profile: qwen25_05b_reproducibility
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：SWE Coding Agent。
+  - path: examples/coding_agent_rl/run_qwen36_35b_a3b_swe_8nodes.sh
+    profile: coding_agent_rl
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 两轮 smoke：验证一次完整发布和一次 delta。
+  - path: examples/delta_weight_sync/run-glm4.7-30B-A3B-delta.sh
+    profile: delta_weight_sync
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 单轮 smoke：保留三个评测数据集。
+  - path: examples/eval_multi_task/multi_task.sh
+    profile: eval_multi_task
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：Qwen3.5 VLM。
+  - path: examples/geo3k_vlm/run_geo3k_qwen35.sh
+    profile: geo3k_vlm
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 单步 smoke：4 卡 VLM 多轮交互。
+  - path: examples/geo3k_vlm_multi_turn/run_geo3k_vlm_multi_turn.py
+    profile: geo3k_vlm_multi_turn
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：多 Agent RL。
+  - path: examples/multi_agent/run-qwen3-30B-A3B-multi-agent.sh
+    profile: qwen3_30b_a3b_multi_agent
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 单步 smoke：Megatron 教师 OPD。
+  - path: examples/on_policy_distillation/run-qwen3-8B-opd-megatron.sh
+    profile: qwen3_8b_opd_megatron
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：独立教师 OPD。
+  - path: examples/on_policy_distillation/run-qwen3-8B-opd.sh
+    profile: qwen3_8b_opd_sglang
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-8
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3,4,5,6,7'
+    timeout_minutes: 300
+  # 单步 smoke：4 卡 ReTool RL。
+  - path: examples/retool/retool_qwen3_4b_rl.sh
+    profile: retool_qwen3_4b_rl
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单轮 smoke：ReTool SFT。
+  - path: examples/retool/retool_qwen3_4b_sft.sh
+    profile: retool_qwen3_4b_sft
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：Search-R1 与本地检索 stub。
+  - path: examples/search-r1/run_qwen2.5_3B.sh
+    profile: search_r1_qwen25_3b
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：4 卡 Strands Agent。
+  - path: examples/strands_sglang/strands_qwen3_8b.sh
+    profile: strands_qwen3_8b
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+  # 单步 smoke：Tau-bench。
+  - path: examples/tau-bench/run_qwen3_4B.sh
+    profile: tau_bench_qwen3_4b
+    runner: linux-aarch64-a2-2
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-2
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1'
+    timeout_minutes: 300
+  # 单步 smoke：4 卡 MIS。
+  - path: examples/train_infer_mismatch_helper/run-qwen3-4b-mis.sh
+    profile: qwen3_4b_mis
+    runner: linux-aarch64-a2-4
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    npu_devices: '0,1,2,3'
+    timeout_minutes: 300
+
+unsupported: []

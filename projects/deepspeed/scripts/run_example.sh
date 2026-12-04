@@ -143,29 +143,118 @@ require_overlay_path() {
   fi
 }
 
-run_cifar_moe() {
+run_cifar_moe() (
   require_visible_devices 2 '0,1'
-  local devices
-  devices="$(first_visible_devices 2)"
-  echo "reproducing upstream run_ds_moe.sh on devices $devices"
-  echo "disabling optional torch.compile for DeepSpeed MoE helpers; eager MoE/EP execution is preserved"
-  TORCH_COMPILE_DISABLE=1 \
-  ASCEND_RT_VISIBLE_DEVICES="$devices" \
-  deepspeed \
-    --master_port "$(master_port_for 2)" \
-    --num_nodes 1 \
-    --num_gpus 2 \
-    --bind_cores_to_rank \
-    "$EXAMPLES_ROOT/training/cifar/cifar10_deepspeed.py" \
-    --deepspeed \
-    --moe \
-    --ep-world-size 2 \
-    --num-experts 2 \
-    --top-k 1 \
-    --noisy-gate-policy RSample \
-    --moe-param-group \
-    "${EXTRA_ARGS[@]}"
-}
+  export TORCH_COMPILE_DISABLE=1
+  export ASCEND_RT_VISIBLE_DEVICES="$(first_visible_devices 2)"
+  echo "running upstream run_ds_moe.sh on devices $ASCEND_RT_VISIBLE_DEVICES"
+
+  deepspeed() {
+    local -a args=(--master_port "$(master_port_for 2)")
+    local arg
+    for arg in "$@"; do
+      if [[ "${LAUNCHER:-}" == deepspeed-no-core-binding && "$arg" == --bind_cores_to_rank ]]; then
+        echo "skipping upstream CPU core binding for the CI runner"
+        continue
+      fi
+      args+=("$arg")
+    done
+    command deepspeed "${args[@]}" "${EXTRA_ARGS[@]}"
+  }
+
+  source "$LAUNCH_PATH"
+)
+
+run_hello_deepspeed() (
+  require_visible_devices 1 '0'
+  export ASCEND_RT_VISIBLE_DEVICES="$(first_visible_devices 1)"
+  echo "running upstream run_ds.sh on device $ASCEND_RT_VISIBLE_DEVICES"
+  if [[ "${DS_CI_DIAG:-}" == 1 ]]; then
+    echo "diag: ---- container snapshot ----"
+    local quota cores
+    quota="$(awk -F/ '{ if ($1=="max") print "max"; else printf "%d", $1/$2 }' /sys/fs/cgroup/cpu.max 2>/dev/null || true)"
+    if [[ -z "$quota" && -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]]; then
+      cores="$(awk -v q="$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us)" -v p="$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us)" 'BEGIN{ if (q<0) print "max"; else printf "%d", q/p }')"
+      quota="$cores"
+    fi
+    echo "diag: nproc=$(nproc) os.cpu_count=$(python -c 'import os; print(os.cpu_count())') cgroup_quota_cores=$quota OMP_NUM_THREADS=${OMP_NUM_THREADS:-<unset>} MAX_JOBS=${MAX_JOBS:-<unset>} shm=$(df -h /dev/shm | awk 'NR==2{print $2}')"
+    for f in /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpuset.cpus.effective /sys/fs/cgroup/cpu/cpu.cfs_quota_us /sys/fs/cgroup/cpu/cpu.cfs_period_us /sys/fs/cgroup/cpuset/cpuset.cpus; do
+      [[ -r "$f" ]] && echo "diag: $f = $(cat "$f")" || true
+    done
+    npu-smi info 2>&1 | sed 's/^/diag: npu-smi: /'
+    echo "diag: torch_extensions cache: $(ls -d ~/.cache/torch_extensions/*/ 2>/dev/null | tr '\n' ' ' || true)"
+    # HCCL device-local collectives need a shared-memory segment; the docs
+    # A2 pods mount /dev/shm at 1G while the workflows pool gets 16G. Try to
+    # grow it in-place (works when the pod does not mark the mount read-only).
+    local shm_k shm_g
+    shm_k="$(awk '/\/dev\/shm/{print $4}' /proc/mounts 2>/dev/null | grep -o 'size=[0-9]*k' | grep -o '[0-9]*' || true)"
+    shm_g=$(( ${shm_k:-0} / 1024 / 1024 ))
+    if (( shm_g < 4 )); then
+      echo "diag: /dev/shm is ${shm_g}G; attempting remount to 16G"
+      if mount -o remount,size=16G /dev/shm 2>&1; then
+        echo "diag: /dev/shm remounted: $(df -h /dev/shm | awk 'NR==2{print $2}')"
+      else
+        echo "diag: /dev/shm remount failed (likely seccomp/readonly); continuing with ${shm_g}G"
+      fi
+    fi
+    # ninja sizes its pool from os.cpu_count() (192 here) while the cgroup
+    # grants ~23 cores; cap it so the JIT build is not starved by CFS throttling.
+    if [[ "$quota" != max && -z "${MAX_JOBS:-}" ]]; then
+      export MAX_JOBS="$(( quota > 0 && quota < 16 ? quota : 16 ))"
+      echo "diag: set MAX_JOBS=$MAX_JOBS from cgroup quota"
+    fi
+    rm -f /tmp/ds_ci_diag_stop
+    (
+      set +e
+      set +u
+      while [[ ! -e /tmp/ds_ci_diag_stop ]]; do
+          echo "diag: $(date -u +%H:%M:%S) --- tick ---"
+          for p in $(pgrep -f 'train_bert_ds.py' 2>/dev/null || true); do
+            echo "diag:   pid=$p state=$(awk '/^State:/{print $2,$3}' /proc/$p/status 2>/dev/null) wchan=$(cat /proc/$p/wchan 2>/dev/null) threads=$(awk '/^Threads:/{print $2}' /proc/$p/status 2>/dev/null)"
+            cat /proc/$p/stack 2>/dev/null | sed 's/^/diag:     stack: /'
+            for t in /proc/$p/task/*; do
+              echo "$(cat $t/wchan 2>/dev/null) $(cat $t/comm 2>/dev/null)"
+            done 2>/dev/null | sort | uniq -c | sort -rn | head -8 | sed 's/^/diag:     threads: /'
+          done
+          # compiler / JIT activity
+          for p in $(pgrep -x 'cc1plus|ninja|c++|g\+\+' 2>/dev/null || true); do
+            echo "diag:   compiler pid=$p $(cat /proc/$p/comm 2>/dev/null) etime=$(ps -o etime= -p $p 2>/dev/null | tr -d ' ')"
+          done
+          echo "diag:   torch_extensions: $(find ~/.cache/torch_extensions -maxdepth 3 -type f 2>/dev/null | grep -E '\.(so|o)$|build\.ninja' | head -6 | tr '\n' ' ')"
+          echo "diag:   load: $(cat /proc/loadavg 2>/dev/null) cpu.stat throttled=$(awk '/nr_throttled/{print $2}' /sys/fs/cgroup/cpu.stat 2>/dev/null)"
+        sleep "${DS_CI_DIAG_INTERVAL:-30}"
+      done
+    ) &
+    CI_DIAG_WATCH_PID=$!
+    echo "diag: watcher pid=$CI_DIAG_WATCH_PID"
+    # Preserve the training status when terminating the diagnostic watcher.
+    trap '
+      training_status=$?
+      touch /tmp/ds_ci_diag_stop || true
+      kill "$CI_DIAG_WATCH_PID" 2>/dev/null || true
+      wait "$CI_DIAG_WATCH_PID" 2>/dev/null || true
+      exit "$training_status"
+    ' EXIT
+  fi
+
+  # run_ds.sh hardcodes --bind_cores_to_rank, which sizes OMP_NUM_THREADS from
+  # the host CPU count visible in the container and pins the rank to all cores.
+  # Shared CI runners do not get that many cores; drop only that one flag.
+  deepspeed() {
+    local -a args=(--master_port "$(master_port_for 1)")
+    local arg
+    for arg in "$@"; do
+      if [[ "${LAUNCHER:-}" == deepspeed-no-core-binding && "$arg" == --bind_cores_to_rank ]]; then
+        echo "skipping upstream CPU core binding for the CI runner"
+        continue
+      fi
+      args+=("$arg")
+    done
+    command deepspeed "${args[@]}" "${EXTRA_ARGS[@]}"
+  }
+
+  source "$LAUNCH_PATH"
+)
 
 run_cifar_prmoe() {
   require_visible_devices 2 '0,1'
@@ -1154,6 +1243,10 @@ PY
     ;;
   training/cifar/run_ds_moe.sh)
     run_cifar_moe
+    exit 0
+    ;;
+  training/HelloDeepSpeed/run_ds.sh)
+    run_hello_deepspeed
     exit 0
     ;;
   training/cifar/run_ds_prmoe.sh)

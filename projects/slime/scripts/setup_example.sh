@@ -9,7 +9,7 @@ select_sgl_kernel_bundle() {
       kernel_platform=910b
       kernel_sha256=3a91e625fdbf5f419c811ebb720af2f298ac85743a8b7799d453fcb1b0f1daa4
       ;;
-    *910_9391*|*910c*)
+    *910_9362*|*910_9391*|*910c*)
       kernel_platform=a3
       kernel_sha256=1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97
       ;;

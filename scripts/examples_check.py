@@ -1,27 +1,5 @@
 #!/usr/bin/env python3
-"""Daily reconciliation of upstream example trees against examples_manifest.yaml.
-
-Design: docs/examples-check-design.md (single spec source, §2.6).
-
-Per project (source of truth = the thin workflow that actually runs, never
-projects.yaml): resolve the reconciliation ref exactly like the examples
-engine does (latest release, falling back to the workflow's default_branch;
-split-mode examples repos always follow their default branch), fetch the
-repo tree via the GitHub Trees API (retry once, then error), materialize a
-path skeleton, replay the manifest's scan section, and reconcile:
-
-    covering = supported paths (minus source: project) + unsupported
-               strings + scan.exclude     (one literal-path rule for all)
-    missing  = scanned units covered by nothing   -> failed (red)
-    stale    = covering entries matching nothing  -> info only
-
-Statuses: success / failed / error (config | fetch-failed |
-scan-root-missing) / skipped (no scan root declared). Exit code: 0 when
-every project is success/skipped, 1 when any failed/error, 2 on fatal
-usage/registry problems.
-
-Requires PyYAML; curl and git for the fetch layer.
-"""
+"""Check upstream examples against examples_manifest.yaml."""
 from __future__ import annotations
 
 import argparse
@@ -32,15 +10,13 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import yaml
 
 API_BASE = 'https://api.github.com'
 TEMPLATE_USES = 'examples-template.yml'
-DEFAULT_DIR_MARKER = 'CMakeLists.txt'
-DEFAULT_MAX_DEPTH = 1
-SCAN_UNITS = ('files', 'directories', 'mixed')
+LEGACY_DIRECTORY_UNITS = ('directories', 'mixed')
 FETCH_RETRY_WAIT_SECONDS = 10
 INTER_PROJECT_PAUSE_SECONDS = 0.5
 HTTP_TIMEOUT_SECONDS = 60
@@ -62,6 +38,10 @@ class FetchError(Exception):
 
 class ScanRootMissing(Exception):
     """Declared scan root absent upstream -> error(scan-root-missing)."""
+
+
+class ScanPathMissing(Exception):
+    """Explicit scan file absent upstream -> error(scan-path-missing)."""
 
 
 # ---------------------------------------------------------------------------
@@ -115,45 +95,36 @@ def _normalize_extensions(value) -> tuple[str, ...]:
 
 
 def build_scan_config(scan: dict) -> dict | None:
-    """Translate the scan section; None means no tree scan declared (skipped)."""
+    """Translate the scan section. None means the project is skipped."""
     if not isinstance(scan, dict) or 'root' not in scan:
         return None
     root = scan['root']
     if not isinstance(root, str):
         raise ConfigError('scan.root must be a string')
     unit = scan.get('unit') or 'files'
-    if unit not in SCAN_UNITS:
-        raise ConfigError(f'scan.unit must be one of {SCAN_UNITS}, got {unit!r}')
-    max_depth = scan.get('max_depth', DEFAULT_MAX_DEPTH)
-    if (not isinstance(max_depth, int) or isinstance(max_depth, bool)
-            or max_depth < 1):
-        raise ConfigError(f'scan.max_depth must be an integer >= 1, got {max_depth!r}')
-    marker = scan.get('marker')
-    if unit == 'directories':
-        if marker is None:
-            marker = DEFAULT_DIR_MARKER
-        if not isinstance(marker, str) or not marker.strip():
-            raise ConfigError('scan.marker must be a non-empty string')
-    elif unit == 'mixed':
-        if marker is None:
-            marker = ''
-        if not isinstance(marker, str):
-            raise ConfigError('scan.marker must be a string or empty')
-    else:
-        marker = None
-    extensions: tuple[str, ...] | None = None
-    if unit in ('files', 'mixed'):
-        extensions = _normalize_extensions(scan.get('include_extensions'))
+    if unit in LEGACY_DIRECTORY_UNITS:
+        return None
+    if unit != 'files':
+        raise ConfigError('scan.unit only supports files. Use scan.include_extensions.')
+    extensions = _normalize_extensions(scan.get('include_extensions'))
+    paths = scan.get('paths', [])
+    if not isinstance(paths, list):
+        raise ConfigError('scan.paths must be a list of file paths')
+    for value in paths:
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError('scan.paths entries must be non-empty strings')
+        path = PurePosixPath(value)
+        if (not path.parts or path.is_absolute() or '..' in path.parts
+                or path.as_posix() != value or '\\' in value or PureWindowsPath(value).drive):
+            raise ConfigError(f'scan.paths requires a repository-relative file path: {value!r}')
     exclude = scan.get('exclude') or []
     if not isinstance(exclude, list) or not all(
             isinstance(item, str) for item in exclude):
         raise ConfigError('scan.exclude must be a list of strings')
     return {
         'root': root,
-        'unit': unit,
-        'marker': marker,
-        'max_depth': max_depth,
-        'include_extensions': extensions or (),
+        'include_extensions': extensions,
+        'paths': paths,
         'exclude': exclude,
     }
 
@@ -185,68 +156,41 @@ def load_manifest(path: Path) -> dict:
         raise ConfigError('unsupported must be a list of strings')
     recorded.extend(unsupported)
     scan = data.get('scan')
-    paths_only = isinstance(scan, dict) and 'paths' in scan and 'root' not in scan
+    scan = scan if isinstance(scan, dict) else {}
+    config = build_scan_config(scan)
+    skip_detail = ''
+    if config is None:
+        if 'root' in scan:
+            skip_detail = f"scan.unit={scan['unit']} retired. Use scan.include_extensions."
+        elif 'paths' in scan:
+            skip_detail = 'scan.paths allowlist, no tree scan declared'
+        else:
+            skip_detail = 'no scan section, no tree scan declared'
     return {
-        'scan_config': build_scan_config(scan if isinstance(scan, dict) else None),
-        'paths_only': paths_only,
+        'scan_config': config,
+        'skip_detail': skip_detail,
         'recorded': recorded,
     }
 
 
 # ---------------------------------------------------------------------------
-# scan replay (§2.3: skeleton + spec; files unit ignores max_depth per the
-# historical bootstrap semantics, §2.6 row 12)
+# scan replay
 # ---------------------------------------------------------------------------
-
-def _dir_units(examples_root: Path, repo_root: Path, marker: str,
-               max_depth: int) -> list[str]:
-    found: list[str] = []
-
-    def visit(directory: Path, depth: int) -> None:
-        if depth >= max_depth:
-            return
-        for child in sorted(directory.iterdir(), key=lambda item: item.name):
-            if not child.is_dir():
-                continue
-            if not marker or (child / marker).is_file():
-                found.append(child.relative_to(repo_root).as_posix())
-            visit(child, depth + 1)
-
-    visit(examples_root, 0)
-    return found
-
-
-def _file_units(examples_root: Path, repo_root: Path,
-                extensions: tuple[str, ...],
-                max_depth: int | None) -> list[str]:
-    found: list[str] = []
-    for path in sorted(examples_root.rglob('*')):
-        if not path.is_file() or path.suffix not in extensions:
-            continue
-        if (max_depth is not None
-                and len(path.relative_to(examples_root).parts) > max_depth):
-            continue
-        found.append(path.relative_to(repo_root).as_posix())
-    return found
-
 
 def scan_units(repo_root: Path, cfg: dict) -> list[str]:
     examples_root = repo_root / cfg['root']
     if not examples_root.is_dir():
         raise ScanRootMissing(f"{cfg['root'] or '.'}/ not found under {repo_root}")
-    unit = cfg['unit']
-    if unit == 'directories':
-        found = _dir_units(examples_root, repo_root, cfg['marker'],
-                           cfg['max_depth'])
-    elif unit == 'mixed':
-        found = _dir_units(examples_root, repo_root, cfg['marker'],
-                           cfg['max_depth'])
-        found.extend(_file_units(examples_root, repo_root,
-                                 cfg['include_extensions'], cfg['max_depth']))
-    else:
-        found = _file_units(examples_root, repo_root, cfg['include_extensions'],
-                            None)
-    return sorted(set(found))
+    extensions = cfg['include_extensions']
+    found = {
+        path.relative_to(repo_root).as_posix()
+        for path in examples_root.rglob('*')
+        if path.suffix in extensions and path.is_file()
+    }
+    missing = sorted({path for path in cfg['paths'] if not (repo_root / path).is_file()})
+    if missing:
+        raise ScanPathMissing(', '.join(missing))
+    return sorted(found.union(cfg['paths']))
 
 
 def materialize_skeleton(paths: list[str], root: Path) -> None:
@@ -409,9 +353,7 @@ def check_project(project: str, info: dict, manifest_path: Path,
     cfg = manifest['scan_config']
     if cfg is None:
         result['status'] = 'skipped'
-        result['detail'] = ('scan.paths allowlist, no tree scan declared'
-                            if manifest['paths_only']
-                            else 'no scan section, no tree scan declared')
+        result['detail'] = manifest['skip_detail']
         return result
     try:
         fetched = fetcher(result['scan_repo'], info['default_branch'])
@@ -428,6 +370,9 @@ def check_project(project: str, info: dict, manifest_path: Path,
             units = scan_units(root, cfg)
         except ScanRootMissing as exc:
             result['detail'] = f'scan-root-missing: {exc}'
+            return result
+        except ScanPathMissing as exc:
+            result['detail'] = f'scan-path-missing: {exc}'
             return result
     result['scanned_count'] = len(units)
     outcome = reconcile(units, recorded, cfg['exclude'])

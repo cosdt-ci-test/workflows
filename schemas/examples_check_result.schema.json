@@ -108,7 +108,7 @@
           },
           "detail": {
             "type": "string",
-            "description": "error reason (config / fetch-failed / scan-root-missing) or skipped reason; empty otherwise."
+            "description": "Error reason (config, fetch-failed, scan-root-missing, or scan-path-missing) or skipped reason. Empty otherwise."
           }
         }
       }

@@ -101,8 +101,7 @@ raise SystemExit(
   # conflicts with constraints-npu.txt `cuda-toolkit<0`. The CPU
   # variant is `torch==2.12.0+cpu` (PEP 440 local label) published ONLY
   # at https://download.pytorch.org/whl/cpu/ - so fetch it by direct
-  # URL. We compute the cp tag at runtime because the manifest mixes
-  # py3.10 (30 entries) and py3.12 (15 entries) images.
+  # URL. Compute the wheel ABI tag from the active Python interpreter.
   echo "installing torch==2.12.0+cpu (direct URL) + torch_npu==2.12.0"
   CP_ABI=$(python -c "import sys; print(f'cp{sys.version_info.major}{sys.version_info.minor}')")
   python -m pip install --no-deps \
@@ -129,34 +128,11 @@ install_cpu_torchvision() {
   python -m pip install pillow
 }
 
-resolve_seed_envs() {
-  # $@ = alternating (hf_id, env var) pairs. Resolve each seeded asset's
-  # snapshot path from the shared HF hub cache (refs/main -> sha) and
-  # append VAR=<snapshot> to GITHUB_ENV for manifest overlay_args.
-  python - "$@" <<'PY'
-import os
-import sys
-from pathlib import Path
-
-HUB_ROOT = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface"))) / "hub"
-pairs = sys.argv[1:]
-if len(pairs) % 2:
-    raise SystemExit("resolve_seed_envs: expected alternating hf_id var pairs")
-for hf_id, var in zip(pairs[::2], pairs[1::2]):
-    repo_dir = HUB_ROOT / f"models--{hf_id.replace('/', '--')}"
-    refs = repo_dir / "refs" / "main"
-    if not refs.is_file():
-        raise SystemExit(
-            f"{hf_id} missing from shared cache root — dispatch the "
-            f"cache-seed workflow (spec: cache-seed/peft/ms_seeds.yaml)")
-    sha = refs.read_text().strip()
-    snap = repo_dir / "snapshots" / sha
-    if not snap.is_dir() or not any(snap.iterdir()):
-        raise SystemExit(f"{hf_id}: refs/main -> {sha[:8]} has no snapshot files")
-    with open(os.environ["GITHUB_ENV"], "a") as fh:
-        fh.write(f"{var}={snap}\n")
-    print(f"{var}={snap}", flush=True)
-PY
+resolve_hub_paths() {
+  # $@ = env var names from scripts/hub_cache.py ASSETS. Each resolves to
+  # a snapshot in the shared HF hub cache, downloaded on a miss, and is
+  # appended to GITHUB_ENV for manifest overlay_args.
+  python "$HERE/hub_cache.py" "$@"
 }
 
 # Copy CI fixture data into the target root so that example scripts can
@@ -227,8 +203,11 @@ setup_peft() {
   # PIP_CONSTRAINT keeps CUDA metapackages out.
   echo "installing peft from $TARGET_ROOT"
   python -m pip install -e "$TARGET_ROOT"
+  # modelscope: hub_cache.py's fallback when HuggingFace fails; 1.40.1
+  # fails to import next to hub<1.0.
   python -m pip install "transformers==4.57.1" "datasets>=4.7.0,<6" \
-    "huggingface_hub<1.0" "trl==1.12.0" evaluate scikit-learn
+    "huggingface_hub<1.0" "trl==1.12.0" evaluate scikit-learn \
+    "modelscope==1.37.0"
   # torchvision only pairs with the 2.12 stack (adamss image example
   # imports it); the 2.9 profiles are sft-only and don't import
   # torchvision (its 0.27 wheel links the torch 2.12 ABI).
@@ -247,18 +226,11 @@ setup_peft() {
      "$TARGET_ROOT/temp/data/FinancialPhraseBank-v1.0/"
   python -c "import peft, trl, transformers, datasets, accelerate; print('peft', peft.__version__, '/ trl', trl.__version__, '/ transformers', transformers.__version__)"
 
-  # Resolve seeded asset paths for overlay_args. The shared cache root
-  # is populated by the cache-seed workflow (spec:
-  # cache-seed/peft/ms_seeds.yaml — ModelScope download → HF hub cache
-  # layout, refs/main = real upstream sha; this plant used to live here
-  # in setup, moved 2026-09-17 so the seed workflow is the single
-  # writer). Nothing downloads in the example jobs anymore.
-  # Hardcoded hub ids (mt0-small / dinov2-base / glue / t5-base /
-  # opt-350m) resolve through the same seeded cache at example runtime;
-  # only ids consumed by overlay_args get an env path here.
-  resolve_seed_envs Qwen/Qwen2.5-0.5B SFT_MODEL_PATH \
-    roberta-base ROBERTA_BASE_PATH \
-    bert-base-uncased BERT_BASE_UNCASED_PATH
+  # Local snapshot paths for overlay_args: cache hit as is, a miss is
+  # downloaded into the shared cache once. Hub ids the examples hardcode
+  # (mt0-small, dinov2-base, glue, t5-base, opt-350m, imdb ...) are
+  # fetched by from_pretrained / load_dataset into the same cache.
+  resolve_hub_paths SFT_MODEL_PATH ROBERTA_BASE_PATH BERT_BASE_UNCASED_PATH
 }
 
 setup_peft_dreambooth() {
@@ -284,11 +256,8 @@ setup_peft_dreambooth() {
   python -c "import diffusers, tensorboard, wandb; print('diffusers', diffusers.__version__)"
   mkdir -p "$TARGET_ROOT/data/dreambooth"
 
-  # SD v1.5 由 cache-seed 投递（与 accelerate 共享同一缓存卷，2026-09-17
-  # 已 plant；peft 的 ms_seeds.yaml 同步声明，冷缓存时 peft 自己 dispatch
-  # 也能补）。resolve refs/main 得 ${SD_MODEL_PATH}，只影响本 profile——
-  # 非 SD 例的 setup 不做这个校验，缺资产不拦其它例。
-  resolve_seed_envs stable-diffusion-v1-5/stable-diffusion-v1-5 SD_MODEL_PATH
+  # SD v1.5 只有本 profile 需要，只取配置与 safetensors；其它例不解析它。
+  resolve_hub_paths SD_MODEL_PATH
 }
 
 setup_peft_29() {

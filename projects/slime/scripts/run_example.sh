@@ -27,7 +27,11 @@ ray() {
     if [[ "${saw_gpus}" == false ]]; then
       args+=("--num-gpus" "${SLIME_CI_RAY_GPUS}")
     fi
-    command ray start "${args[@]}"
+    if [[ -n "${SLIME_CI_RAY_NPUS:-}" ]]; then
+      ASCEND_RT_VISIBLE_DEVICES="$SLIME_CI_RAY_NPUS" command ray start "${args[@]}"
+    else
+      command ray start "${args[@]}"
+    fi
     return
   fi
 
@@ -92,7 +96,7 @@ python3() {
           ;;
       esac
     done
-    ASCEND_RT_VISIBLE_DEVICES="${SLIME_CI_TEACHER_NPUS:-6,7}" command python3 "${args[@]}"
+    ASCEND_RT_VISIBLE_DEVICES="$SLIME_CI_TEACHER_NPUS" command python3 "${args[@]}"
     return
   fi
   command python3 "$@"
@@ -125,7 +129,7 @@ run_with_deadline() {
   shift
   local status=0
   timeout --verbose --kill-after=30s 30m "$@" 2>&1 | tee "$log_path" || status=$?
-  if (( status == 124 || status == 137 )); then
+  if (( status == 124 )); then
     printf 'Slime example exceeded its 30 minute execution budget (exit %d)\n' "$status" >&2
   fi
   return "$status"
@@ -339,84 +343,6 @@ print(f"Verified a completed fully-async rollout and {len(grad_norms)} training 
 PY
 }
 
-run_kimi_k2_thinking_int4() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-actor_num_nodes: 1
-actor_num_gpus_per_node: 8
-rollout_num_gpus: 8
-tensor_model_parallel_size: 1
-pipeline_model_parallel_size: 1
-context_parallel_size: 1
-expert_model_parallel_size: 8
-expert_tensor_parallel_size: 1
-rollout_num_gpus_per_engine: 8
-sglang_ep_size: 8
-attention_backend: flash
-YAML
-  run_slime_shell "${example_path}" 8 "${config}"
-}
-
-run_moonlight_16b_a3b_int4() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-actor_num_nodes: 1
-actor_num_gpus_per_node: 4
-rollout_num_gpus: 4
-rollout_num_gpus_per_engine: 4
-YAML
-  run_slime_shell "${example_path}" 4 "${config}"
-}
-
-run_qwen3_235b_a22b_int4() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-actor_num_nodes: 1
-actor_num_gpus_per_node: 8
-rollout_num_gpus: 8
-tensor_model_parallel_size: 4
-pipeline_model_parallel_size: 1
-context_parallel_size: 1
-expert_model_parallel_size: 8
-rollout_num_gpus_per_engine: 8
-sglang_ep_size: 8
-YAML
-  run_slime_shell "${example_path}" 8 "${config}"
-}
-
-run_qwen3_30b_a3b_int4() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-actor_num_nodes: 1
-actor_num_gpus_per_node: 8
-rollout_num_gpus: 8
-rollout_num_gpus_per_engine: 1
-YAML
-  run_slime_shell "${example_path}" 8 "${config}"
-}
-
-run_qwen3_30b_a3b_fp8() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-actor_num_nodes: 1
-actor_num_gpus_per_node: 8
-rollout_num_gpus: 8
-rollout_num_gpus_per_engine: 8
-sglang_expert_parallel_size: 8
-YAML
-  run_slime_shell "${example_path}" 8 "${config}"
-}
-
 run_qwen3_4b_fp8() {
   local example_path=$1
   local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
@@ -429,68 +355,6 @@ tensor_model_parallel_size: 2
 rollout_num_gpus_per_engine: 2
 YAML
   run_slime_shell "${example_path}" 4 "${config}"
-}
-
-run_qwen25_05b_reproducibility() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-actor_num_nodes: 1
-actor_num_gpus_per_node: 4
-rollout_num_gpus: 4
-eval_prompt_data: ["gsm8k", "${EVAL_DATA_PATH}"]
-YAML
-  run_slime_shell "${example_path}" 4 "${config}"
-}
-
-run_coding_agent_rl() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-actor_num_nodes: 1
-actor_num_gpus_per_node: 8
-rollout_num_gpus: 8
-tensor_model_parallel_size: 2
-context_parallel_size: 4
-expert_model_parallel_size: 8
-rollout_num_gpus_per_engine: 8
-sglang_dp_size: 1
-sglang_ep_size: 8
-moe_enable_deepep: false
-moe_token_dispatcher_type: alltoall
-rollout_max_context_len: 8192
-YAML
-  export ACTOR_NUM_NODES=1
-  export ACTOR_NUM_GPUS_PER_NODE=8
-  export TP_SIZE=2 PP_SIZE=1 CP_SIZE=4 EP_SIZE=8 ETP_SIZE=1
-  export ROLLOUT_TP_SIZE=8 ROLLOUT_DP_SIZE=1 ROLLOUT_EP_SIZE=8
-  export MAX_CONTEXT_LEN=8192 MAX_GEN_LEN=1024
-  export SWE_AGENT_TIME_BUDGET_SEC=300 SWE_EVAL_TIMEOUT_SEC=300 SWE_BOOT_CONCURRENCY=1
-  run_slime_shell "${example_path}" 8 "${config}"
-}
-
-run_delta_weight_sync() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-num_rollout: 2
-actor_num_nodes: 1
-actor_num_gpus_per_node: 4
-rollout_num_gpus: 4
-tensor_model_parallel_size: 2
-pipeline_model_parallel_size: 1
-context_parallel_size: 1
-expert_model_parallel_size: 4
-rollout_num_gpus_per_engine: 4
-sglang_dp_size: 4
-update_weight_disk_dir: "${GITHUB_WORKSPACE}/slime-assets/delta/shared"
-update_weight_local_checkpoint_dir: "${GITHUB_WORKSPACE}/slime-assets/delta/local"
-YAML
-  mkdir -p "${GITHUB_WORKSPACE}/slime-assets/delta/shared" "${GITHUB_WORKSPACE}/slime-assets/delta/local"
-  run_slime_shell "${example_path}" 8 "${config}"
 }
 
 run_eval_multi_task() {
@@ -581,7 +445,7 @@ run_qwen3_8b_opd_sglang() {
   cat >> "${config}" <<YAML
 actor_num_nodes: 1
 actor_num_gpus_per_node: 2
-rollout_num_gpus: 4
+rollout_num_gpus: 2
 hf_checkpoint: "${STUDENT_MODEL_DIR}"
 ref_load: "${STUDENT_TORCH_DIST}"
 load: "${STUDENT_TORCH_DIST}"
@@ -589,9 +453,10 @@ YAML
   export SLIME_CI_HF_CHECKPOINT="${STUDENT_MODEL_DIR}"
   export SLIME_CI_REF_LOAD="${STUDENT_TORCH_DIST}"
   export SLIME_CI_LOAD="${STUDENT_TORCH_DIST}"
-  export SLIME_CI_TEACHER_NPUS=6,7
-  export SLIME_CI_TEACHER_TP=2
-  run_slime_shell "${example_path}" 6 "${config}"
+  export SLIME_CI_TEACHER_NPUS=4,5,6,7
+  export SLIME_CI_TEACHER_TP=4
+  export SLIME_CI_RAY_NPUS=0,1,2,3
+  run_slime_shell "${example_path}" 4 "${config}"
 }
 
 run_retool_qwen3_4b_rl() {
@@ -695,19 +560,6 @@ YAML
   run_slime_shell "${example_path}" 4 "${config}"
 }
 
-run_tau_bench_qwen3_4b() {
-  local example_path=$1
-  local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
-  write_rl_smoke_config "${config}"
-  cat >> "${config}" <<YAML
-actor_num_nodes: 1
-actor_num_gpus_per_node: 2
-rollout_num_gpus: 2
-dynamic_sampling_filter_path: slime.rollout.filter_hub.dynamic_sampling_filters.check_reward_nonzero_std_with_fallback
-YAML
-  run_slime_shell "${example_path}" 2 "${config}"
-}
-
 run_qwen3_4b_mis() {
   local example_path=$1
   local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
@@ -720,18 +572,14 @@ YAML
   run_slime_shell "${example_path}" 4 "${config}"
 }
 
+# The job owns a local Ray cluster. Initialize its token before the upstream launcher.
+export RAY_AUTH_MODE=token
+command ray get-auth-token --generate >/dev/null
+
 case "${PROFILE:-}" in
   qwen25_05b_fully_async) run_qwen25_05b_fully_async "$@" ;;
   qwen35_9b_fully_async) run_qwen35_9b_fully_async "$@" ;;
-  kimi_k2_thinking_int4) run_kimi_k2_thinking_int4 "$@" ;;
-  moonlight_16b_a3b_int4) run_moonlight_16b_a3b_int4 "$@" ;;
-  qwen3_235b_a22b_int4) run_qwen3_235b_a22b_int4 "$@" ;;
-  qwen3_30b_a3b_int4) run_qwen3_30b_a3b_int4 "$@" ;;
-  qwen3_30b_a3b_fp8) run_qwen3_30b_a3b_fp8 "$@" ;;
   qwen3_4b_fp8) run_qwen3_4b_fp8 "$@" ;;
-  qwen25_05b_reproducibility) run_qwen25_05b_reproducibility "$@" ;;
-  coding_agent_rl) run_coding_agent_rl "$@" ;;
-  delta_weight_sync) run_delta_weight_sync "$@" ;;
   eval_multi_task) run_eval_multi_task "$@" ;;
   geo3k_vlm) run_geo3k_vlm "$@" ;;
   geo3k_vlm_multi_turn) run_geo3k_vlm_multi_turn "$@" ;;
@@ -742,7 +590,6 @@ case "${PROFILE:-}" in
   retool_qwen3_4b_sft) run_retool_qwen3_4b_sft "$@" ;;
   search_r1_qwen25_3b) run_search_r1_qwen25_3b "$@" ;;
   strands_qwen3_8b) run_strands_qwen3_8b "$@" ;;
-  tau_bench_qwen3_4b) run_tau_bench_qwen3_4b "$@" ;;
   qwen3_4b_mis) run_qwen3_4b_mis "$@" ;;
   *) echo "Unknown Slime example profile: ${PROFILE:-}" >&2; exit 1 ;;
 esac

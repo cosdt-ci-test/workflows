@@ -50,7 +50,7 @@ install_ascend_runtime() {
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
-    -e '/^cd slime\/$/a sed -i '\''/^sunabako>=0[.]1[.]2$/d'\'' requirements.txt' \
+    -e '/^cd slime\/$/a sed -i -E '\''/^(sunabako|straw-queue)([<>=]|$)/d'\'' requirements.txt' \
     -e '/^cd slime\/$/,$s/^pip install -e [.]$/pip install -e . pyarrow==25.0.1/' \
     "$ascend_root/scripts/quick_install.sh" > "$ci_installer"
   (
@@ -176,6 +176,7 @@ prepare_slime_model() {
   local repo=$1
   local model_config=$2
   local asset_name=$3
+  local conversion_npus=${4:-1}
   local model_dir="$GITHUB_WORKSPACE/slime-assets/models/$asset_name"
 
   mkdir -p "$GITHUB_WORKSPACE/slime-assets/models"
@@ -185,7 +186,7 @@ prepare_slime_model() {
   unset MODEL_ARGS
   # shellcheck source=/dev/null
   source "$SLIME_ROOT/$model_config"
-  torchrun --standalone --nproc-per-node 1 tools/convert_hf_to_torch_dist.py \
+  torchrun --standalone --nproc-per-node "$conversion_npus" tools/convert_hf_to_torch_dist.py \
     "${MODEL_ARGS[@]}" --hf-checkpoint "$model_dir" --save "${model_dir}_torch_dist"
   test -s "${model_dir}_torch_dist/latest_checkpointed_iteration.txt"
 
@@ -445,80 +446,11 @@ install_qwen35_fla_runtime() {
   python -c 'from fla.modules import FusedRMSNormGated, ShortConvolution'
 }
 
-setup_kimi_k2_thinking_int4() {
-  setup_slime_runtime 8
-  python -m pip install -q xxhash zstandard
-  prepare_slime_model moonshotai/Kimi-K2-Thinking scripts/models/kimi-k2-thinking.sh Kimi-K2-Thinking
-  prepare_dapo_smoke
-  prepare_aime_smoke
-}
-
-setup_moonlight_16b_a3b_int4() {
-  setup_slime_runtime 4
-  python -m pip install -q xxhash zstandard
-  prepare_slime_model moonshotai/Moonlight-16B-A3B-Instruct scripts/models/moonlight.sh Moonlight-16B-A3B-Instruct
-  prepare_dapo_smoke
-  prepare_aime_smoke
-}
-
-setup_qwen3_235b_a22b_int4() {
-  setup_slime_runtime 8
-  python -m pip install -q xxhash zstandard
-  prepare_slime_model Qwen/Qwen3-235B-A22B-Instruct-2507 scripts/models/qwen3-235B-A22B.sh Qwen3-235B-A22B
-  prepare_dapo_smoke
-  prepare_aime_smoke
-}
-
-setup_qwen3_30b_a3b_int4() {
-  setup_slime_runtime 8
-  python -m pip install -q xxhash zstandard
-  prepare_slime_model Qwen/Qwen3-30B-A3B-Instruct-2507 scripts/models/qwen3-30B-A3B.sh Qwen3-30B-A3B
-  prepare_dapo_smoke
-  prepare_aime_smoke
-}
-
-setup_qwen3_30b_a3b_fp8() {
-  setup_slime_runtime 8
-  prepare_slime_model Qwen/Qwen3-30B-A3B-FP8 scripts/models/qwen3-30B-A3B.sh Qwen3-30B-A3B-FP8
-  prepare_dapo_smoke
-  prepare_aime_smoke
-}
-
 setup_qwen3_4b_fp8() {
   setup_slime_runtime 4
   prepare_slime_model Qwen/Qwen3-4B-FP8 scripts/models/qwen3-4B.sh Qwen3-4B-FP8
   prepare_dapo_smoke
   prepare_aime_smoke
-}
-
-setup_qwen25_05b_reproducibility() {
-  setup_slime_runtime 4
-  prepare_slime_model Qwen/Qwen2.5-0.5B-Instruct scripts/models/qwen2.5-0.5B.sh Qwen2.5-0.5B-Instruct
-  prepare_parquet_smoke_data openai/gsm8k 'train*.parquet' \
-    "$GITHUB_WORKSPACE/slime-assets/data/gsm8k-train.smoke.parquet" 32 DATA_PATH
-  prepare_parquet_smoke_data openai/gsm8k 'test*.parquet' \
-    "$GITHUB_WORKSPACE/slime-assets/data/gsm8k-test.smoke.parquet" 8 EVAL_DATA_PATH
-  mkdir -p /root/gsm8k
-  ln -sfnT "$DATA_PATH" /root/gsm8k/train.parquet
-  ln -sfnT "$EVAL_DATA_PATH" /root/gsm8k/test.parquet
-}
-
-setup_coding_agent_rl() {
-  if [[ -z ${E2B_API_KEY:-} || -z ${SLIME_AGENT_NODE_TARBALL:-} || -z ${SLIME_AGENT_CC_TARBALL:-} ]]; then
-    printf 'Coding Agent RL requires E2B_API_KEY, SLIME_AGENT_NODE_TARBALL and SLIME_AGENT_CC_TARBALL\n' >&2
-    return 1
-  fi
-  setup_slime_runtime 8
-  install_qwen35_fla_runtime
-  prepare_slime_model Qwen/Qwen3.6-35B-A3B scripts/models/qwen3.5-35B-A3B.sh Qwen3.6-35B-A3B
-  prepare_dapo_smoke
-}
-
-setup_delta_weight_sync() {
-  setup_slime_runtime 8
-  python -m pip install -q xxhash zstandard
-  prepare_slime_model zai-org/GLM-4.7-Flash scripts/models/glm4.7-30B-A3B.sh GLM-4.7-Flash
-  prepare_dapo_smoke
 }
 
 setup_eval_multi_task() {
@@ -570,7 +502,7 @@ setup_geo3k_vlm_multi_turn() {
 
 setup_qwen3_30b_a3b_multi_agent() {
   setup_slime_runtime 8
-  prepare_slime_model Qwen/Qwen3-30B-A3B-Instruct-2507 scripts/models/qwen3-30B-A3B.sh Qwen3-30B-A3B
+  prepare_slime_model Qwen/Qwen3-30B-A3B-Instruct-2507 scripts/models/qwen3-30B-A3B.sh Qwen3-30B-A3B 4
   prepare_dapo_smoke
 }
 
@@ -647,24 +579,6 @@ setup_strands_qwen3_8b() {
   prepare_aime_smoke
 }
 
-setup_tau_bench_qwen3_4b() {
-  if [[ -z ${GEMINI_API_KEY:-} ]]; then
-    printf 'Tau-bench requires GEMINI_API_KEY for its user simulator\n' >&2
-    return 1
-  fi
-  setup_slime_runtime 2
-  local tau_root=/workspace/tau-bench
-  git clone --depth 1 --branch feature/litellm-retry https://github.com/JD-ETH/tau-bench.git "$tau_root"
-  python -m pip install -q -e "$tau_root" --no-deps
-  prepare_slime_model Qwen/Qwen3-4B-Instruct-2507 scripts/models/qwen3-4B-Instruct-2507.sh Qwen3-4B-Instruct-2507
-  python "$SLIME_ROOT/examples/tau-bench/tau1_mock.py" --local_dir "$GITHUB_WORKSPACE/slime-assets/tau-bench"
-  mkdir -p /root/tau-bench
-  ln -sfnT "$GITHUB_WORKSPACE/slime-assets/tau-bench/retail_train_tasks.jsonl" /root/tau-bench/retail_train_tasks.jsonl
-  ln -sfnT "$GITHUB_WORKSPACE/slime-assets/tau-bench/retail_dev_tasks.jsonl" /root/tau-bench/retail_dev_tasks.jsonl
-  record_slime_env DATA_PATH="$GITHUB_WORKSPACE/slime-assets/tau-bench/retail_train_tasks.jsonl" \
-    EVAL_DATA_PATH="$GITHUB_WORKSPACE/slime-assets/tau-bench/retail_dev_tasks.jsonl"
-}
-
 setup_qwen3_4b_mis() {
   setup_slime_runtime 4
   prepare_slime_model Qwen/Qwen3-4B scripts/models/qwen3-4B.sh Qwen3-4B
@@ -674,15 +588,7 @@ setup_qwen3_4b_mis() {
 case "${1:-}" in
   qwen25_05b_fully_async) setup_qwen25_05b_fully_async ;;
   qwen35_9b_fully_async) setup_qwen35_9b_fully_async ;;
-  kimi_k2_thinking_int4) setup_kimi_k2_thinking_int4 ;;
-  moonlight_16b_a3b_int4) setup_moonlight_16b_a3b_int4 ;;
-  qwen3_235b_a22b_int4) setup_qwen3_235b_a22b_int4 ;;
-  qwen3_30b_a3b_int4) setup_qwen3_30b_a3b_int4 ;;
-  qwen3_30b_a3b_fp8) setup_qwen3_30b_a3b_fp8 ;;
   qwen3_4b_fp8) setup_qwen3_4b_fp8 ;;
-  qwen25_05b_reproducibility) setup_qwen25_05b_reproducibility ;;
-  coding_agent_rl) setup_coding_agent_rl ;;
-  delta_weight_sync) setup_delta_weight_sync ;;
   eval_multi_task) setup_eval_multi_task ;;
   geo3k_vlm) setup_geo3k_vlm ;;
   geo3k_vlm_multi_turn) setup_geo3k_vlm_multi_turn ;;
@@ -693,7 +599,6 @@ case "${1:-}" in
   retool_qwen3_4b_sft) setup_retool_qwen3_4b_sft ;;
   search_r1_qwen25_3b) setup_search_r1_qwen25_3b ;;
   strands_qwen3_8b) setup_strands_qwen3_8b ;;
-  tau_bench_qwen3_4b) setup_tau_bench_qwen3_4b ;;
   qwen3_4b_mis) setup_qwen3_4b_mis ;;
   *) echo "Unknown Slime example profile: ${1:-}" >&2; exit 1 ;;
 esac

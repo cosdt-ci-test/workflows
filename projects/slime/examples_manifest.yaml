@@ -50,7 +50,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   - path: examples/fully_async/run-qwen3.5-9B-fully_async.sh
     profile: qwen35_9b_fully_async
     runner: linux-aarch64-a2-4
@@ -58,7 +58,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
 
   # 单步 smoke：INT4 低精度训练链路。
   - path: scripts/low_precision/run-kimi-k2-Thinking-int4.sh
@@ -68,7 +68,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单步 smoke：4 卡 INT4 与 DeepEP 路径。
   - path: scripts/low_precision/run-moonlight-16B-A3B-int4.sh
     profile: moonlight_16b_a3b_int4
@@ -77,7 +77,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：235B INT4 启动与权重同步。
   - path: scripts/low_precision/run-qwen3-235B-A22B-int4.sh
     profile: qwen3_235b_a22b_int4
@@ -86,7 +86,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单步 smoke：30B-A3B INT4 训练。
   - path: scripts/low_precision/run-qwen3-30B-A3B-int4.sh
     profile: qwen3_30b_a3b_int4
@@ -95,7 +95,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单步 smoke：30B-A3B FP8 训练。
   - path: scripts/low_precision/run-qwen3-30b-a3b-fp8.sh
     profile: qwen3_30b_a3b_fp8
@@ -104,7 +104,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单步 smoke：4B FP8 训练。
   - path: scripts/low_precision/run-qwen3-4b-fp8.sh
     profile: qwen3_4b_fp8
@@ -113,7 +113,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：确定性训练入口。
   - path: scripts/run-qwen2.5-0.5B-reproducibility.sh
     profile: qwen25_05b_reproducibility
@@ -122,7 +122,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：SWE Coding Agent。
   - path: examples/coding_agent_rl/run_qwen36_35b_a3b_swe_8nodes.sh
     profile: coding_agent_rl
@@ -131,7 +131,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 两轮 smoke：验证一次完整发布和一次 delta。
   - path: examples/delta_weight_sync/run-glm4.7-30B-A3B-delta.sh
     profile: delta_weight_sync
@@ -140,7 +140,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单轮 smoke：保留三个评测数据集。
   - path: examples/eval_multi_task/multi_task.sh
     profile: eval_multi_task
@@ -149,7 +149,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：Qwen3.5 VLM。
   - path: examples/geo3k_vlm/run_geo3k_qwen35.sh
     profile: geo3k_vlm
@@ -158,7 +158,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单步 smoke：4 卡 VLM 多轮交互。
   - path: examples/geo3k_vlm_multi_turn/run_geo3k_vlm_multi_turn.py
     profile: geo3k_vlm_multi_turn
@@ -167,7 +167,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单步 smoke：多 Agent RL。
   - path: examples/multi_agent/run-qwen3-30B-A3B-multi-agent.sh
     profile: qwen3_30b_a3b_multi_agent
@@ -176,7 +176,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单步 smoke：Megatron 教师 OPD。
   - path: examples/on_policy_distillation/run-qwen3-8B-opd-megatron.sh
     profile: qwen3_8b_opd_megatron
@@ -185,7 +185,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：独立教师 OPD。
   - path: examples/on_policy_distillation/run-qwen3-8B-opd.sh
     profile: qwen3_8b_opd_sglang
@@ -194,7 +194,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-8
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3,4,5,6,7'
-    timeout_minutes: 300
+    timeout_minutes: 90
   # 单步 smoke：4 卡 ReTool RL。
   - path: examples/retool/retool_qwen3_4b_rl.sh
     profile: retool_qwen3_4b_rl
@@ -203,7 +203,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单轮 smoke：ReTool SFT。
   - path: examples/retool/retool_qwen3_4b_sft.sh
     profile: retool_qwen3_4b_sft
@@ -212,7 +212,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：Search-R1 与本地检索 stub。
   - path: examples/search-r1/run_qwen2.5_3B.sh
     profile: search_r1_qwen25_3b
@@ -221,7 +221,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：4 卡 Strands Agent。
   - path: examples/strands_sglang/strands_qwen3_8b.sh
     profile: strands_qwen3_8b
@@ -230,7 +230,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：Tau-bench。
   - path: examples/tau-bench/run_qwen3_4B.sh
     profile: tau_bench_qwen3_4b
@@ -239,7 +239,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-2
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1'
-    timeout_minutes: 300
+    timeout_minutes: 60
   # 单步 smoke：4 卡 MIS。
   - path: examples/train_infer_mismatch_helper/run-qwen3-4b-mis.sh
     profile: qwen3_4b_mis
@@ -248,6 +248,6 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
-    timeout_minutes: 300
+    timeout_minutes: 60
 
 unsupported: []

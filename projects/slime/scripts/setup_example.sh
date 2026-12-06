@@ -62,13 +62,13 @@ install_ascend_runtime() {
 
 download_from_hf() {
   local attempt
-  for attempt in 1 2 3 4 5; do
-    if "$@"; then
+  for attempt in 1 2; do
+    if timeout --kill-after=15s 12m "$@"; then
       return 0
     fi
-    if (( attempt < 5 )); then
-      printf 'Hugging Face download failed (attempt %d/5); retrying\n' "$attempt" >&2
-      sleep $(( attempt * 60 ))
+    if (( attempt < 2 )); then
+      printf 'Hugging Face download failed (attempt %d/2); retrying\n' "$attempt" >&2
+      sleep 15
     fi
   done
   return 1
@@ -77,7 +77,8 @@ download_from_hf() {
 download_slime_model() {
   local repo=$1
   local destination=$2
-  if python - "$repo" "$destination" <<'PY'
+  printf 'Downloading %s from ModelScope\n' "$repo"
+  if timeout --kill-after=15s 30m python - "$repo" "$destination" <<'PY'
 import sys
 from modelscope import snapshot_download
 
@@ -93,7 +94,8 @@ PY
 download_slime_dataset() {
   local repo=$1
   local destination=$2
-  if python - "$repo" "$destination" <<'PY'
+  printf 'Downloading %s from ModelScope\n' "$repo"
+  if timeout --kill-after=15s 30m python - "$repo" "$destination" <<'PY'
 import sys
 from modelscope import snapshot_download
 
@@ -125,7 +127,10 @@ setup_slime_runtime() {
   local ascend_root="$deps_root/slime-ascend"
   local slime_root="$ascend_root/slime"
 
-  bash -n "$TARGET_ROOT/$EXAMPLE_PATH"
+  case "$EXAMPLE_PATH" in
+    *.sh) bash -n "$TARGET_ROOT/$EXAMPLE_PATH" ;;
+    *.py) python -m py_compile "$TARGET_ROOT/$EXAMPLE_PATH" ;;
+  esac
   printf 'Upstream example commit: %s\n' "$(git -C "$TARGET_ROOT" rev-parse HEAD)"
   install_ascend_runtime "$ascend_root"
 
@@ -542,6 +547,8 @@ setup_geo3k_vlm() {
     "$GITHUB_WORKSPACE/slime-assets/data/geo3k-train.smoke.parquet" 2 DATA_PATH
   prepare_parquet_from_file "$(find "$data_dir" -type f -name 'test*.parquet' -print -quit)" \
     "$GITHUB_WORKSPACE/slime-assets/data/geo3k-test.smoke.parquet" 1 EVAL_DATA_PATH
+  ln -sfnT "$DATA_PATH" "$data_dir/train.parquet"
+  ln -sfnT "$EVAL_DATA_PATH" "$data_dir/test.parquet"
   record_slime_env MODEL_DIR="$model_dir"
 }
 
@@ -557,6 +564,7 @@ setup_geo3k_vlm_multi_turn() {
   download_slime_dataset VeraIsHere/geo3k_imgurl_processed "$data_dir"
   prepare_parquet_from_file "$(find "$data_dir" -type f -name 'train*.parquet' -print -quit)" \
     "$GITHUB_WORKSPACE/slime-assets/data/geo3k-multi-turn.smoke.parquet" 2 DATA_PATH
+  ln -sfnT "$DATA_PATH" "$data_dir/train.parquet"
   record_slime_env MODEL_DIR="$model_dir"
 }
 
@@ -569,6 +577,7 @@ setup_qwen3_30b_a3b_multi_agent() {
 setup_qwen3_8b_opd_megatron() {
   setup_slime_runtime 4
   prepare_slime_model Qwen/Qwen3-8B scripts/models/qwen3-8B.sh Qwen3-8B
+  record_slime_env TEACHER_TORCH_DIST="$MODEL_TORCH_DIST"
   prepare_dapo_smoke
 }
 
@@ -576,8 +585,9 @@ setup_qwen3_8b_opd_sglang() {
   setup_slime_runtime 8
   prepare_slime_model Qwen/Qwen3-8B scripts/models/qwen3-8B.sh Qwen3-8B
   record_slime_env STUDENT_MODEL_DIR="$MODEL_DIR" STUDENT_TORCH_DIST="$MODEL_TORCH_DIST"
-  prepare_slime_model Qwen/Qwen3-32B scripts/models/qwen3-32B.sh Qwen3-32B
-  record_slime_env TEACHER_MODEL_DIR="$MODEL_DIR" TEACHER_TORCH_DIST="$MODEL_TORCH_DIST"
+  local teacher_model_dir="$GITHUB_WORKSPACE/slime-assets/models/Qwen3-32B"
+  download_slime_model Qwen/Qwen3-32B "$teacher_model_dir"
+  record_slime_env TEACHER_MODEL_DIR="$teacher_model_dir"
   prepare_dapo_smoke
 }
 
@@ -592,6 +602,11 @@ setup_retool_qwen3_4b_rl() {
 setup_retool_qwen3_4b_sft() {
   setup_slime_runtime 4
   prepare_slime_model Qwen/Qwen3-4B-Instruct-2507 scripts/models/qwen3-4B.sh Qwen3-4B-Instruct-2507
+  local device_name
+  device_name=$(python -c 'import torch_npu; print(torch_npu.npu.get_device_name(0))')
+  if [[ "${device_name,,}" == *910b* ]]; then
+    record_slime_env RETOOL_SFT_TP=2
+  fi
   mkdir -p "$SLIME_ROOT/data/retool"
   python - "$SLIME_ROOT/data/retool/ReTool-SFT.smoke.parquet" <<'PY'
 import sys
@@ -605,7 +620,9 @@ PY
 
 setup_search_r1_qwen25_3b() {
   setup_slime_runtime 4
-  python -m pip install -q chardet tensordict
+  python -m pip install -q chardet
+  # The JSONL fixture does not need the upstream dataset conversion stack.
+  python -c 'import torch_npu'
   prepare_slime_model Qwen/Qwen2.5-3B scripts/models/qwen2.5-3B.sh Qwen2.5-3B
   mkdir -p "$GITHUB_WORKSPACE/slime-assets/data"
   python - "$GITHUB_WORKSPACE/slime-assets/data/search-r1.smoke.jsonl" <<'PY'

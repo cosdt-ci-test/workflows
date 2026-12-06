@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ray() {
-  if [[ "${1:-}" == "start" ]]; then
+  if [[ "${1:-}" == "start" && -n "${SLIME_CI_RAY_GPUS:-}" ]]; then
     local args=()
     local saw_gpus=false
     shift
@@ -31,7 +31,7 @@ ray() {
     return
   fi
 
-  if [[ "${1:-}" == "job" && "${2:-}" == "submit" ]]; then
+  if [[ "${1:-}" == "job" && "${2:-}" == "submit" && -n "${SLIME_CI_CUSTOM_CONFIG:-}" ]]; then
     local args=("$@")
     local index
     for index in "${!args[@]}"; do
@@ -56,8 +56,15 @@ ray() {
         ((index += 1))
       fi
     done
+    if [[ "${SLIME_CI_DISABLE_ROLLOUT_OFFLOAD:-}" == 1 ]]; then
+      args+=("--no-offload-rollout")
+    fi
     args+=("--custom-config-path" "$SLIME_CI_CUSTOM_CONFIG")
-    command ray "${args[@]}"
+    if [[ "${PROFILE:-}" == search_r1_qwen25_3b ]]; then
+      submit_search_r1 "${args[@]}"
+    else
+      command ray "${args[@]}"
+    fi
     return
   fi
 
@@ -65,10 +72,10 @@ ray() {
 }
 
 python3() {
-  if [[ "${CUDA_VISIBLE_DEVICES:-}" == "7" && " $* " == *" sglang.launch_server "* ]]; then
-    local args=()
+  if [[ "${PROFILE:-}" == qwen3_8b_opd_sglang && "${1:-}" == -m && "${2:-}" == sglang.launch_server ]]; then
+    local args=("$1" "$2")
     local teacher_tp=${SLIME_CI_TEACHER_TP:-2}
-    shift
+    shift 2
     while (( $# )); do
       case "$1" in
         --model-path)
@@ -93,17 +100,36 @@ python3() {
 
 source() {
   local target="$1"
-  if [[ "${target}" == */scripts/scripts/models/* ]]; then
-    local fixed="${target/\/scripts\/scripts\/models\//\/scripts\/models\/}"
-    if [[ -f "${fixed}" ]]; then
-      target="${fixed}"
-    fi
+  if [[ ! -f "$target" ]]; then
+    case "$target" in
+      */scripts/scripts/models/*|*/scripts/low_precision/../scripts/models/*)
+        target="$SLIME_ROOT/scripts/models/${target##*/}"
+        ;;
+    esac
   fi
   shift
   builtin source "${target}" "$@"
 }
 
-export -f ray python3 source
+hf() {
+  if [[ "$*" == 'download Qwen/Qwen3.5-35B-A3B --local-dir /root/models/Qwen3.5-35B-A3B' ]]; then
+    test -s /root/models/Qwen3.5-35B-A3B/config.json || return 1
+    printf 'Using Qwen3.5-35B-A3B checkpoint prepared during setup\n'
+  else
+    command hf "$@"
+  fi
+}
+
+run_with_deadline() {
+  local log_path=$1
+  shift
+  local status=0
+  timeout --verbose --kill-after=30s 30m "$@" 2>&1 | tee "$log_path" || status=$?
+  if (( status == 124 || status == 137 )); then
+    printf 'Slime example exceeded its 30 minute execution budget (exit %d)\n' "$status" >&2
+  fi
+  return "$status"
+}
 
 write_rl_smoke_config() {
   local config_path=$1
@@ -137,11 +163,9 @@ import sys
 from pathlib import Path
 
 log = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
-if not re.search(r"\bstep\s+\d+", log):
-    raise SystemExit("No training step was logged")
-if not re.search(r"['\"]train/[^'\"]+['\"]\s*:", log):
-    raise SystemExit("No training metric was logged")
-print("Verified a completed training step and a training metric")
+if not re.search(r"\bstep\s+\d+:[^\n]*['\"]train/(?:loss|grad_norm)['\"]\s*:\s*[-+]?\d", log):
+    raise SystemExit("No completed training step with a numeric loss or gradient norm")
+print("Verified a completed training step with a numeric metric")
 PY
 }
 
@@ -174,11 +198,12 @@ run_slime_shell() {
   export MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
 
   local log_path="${CI_OUTPUT_DIR}/upstream-example.log"
+  export -f ray python3 source
   if ! grep -Eq '^[[:space:]]*ray start' "${example_path}"; then
     ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "${npu_count}" \
       --disable-usage-stats --dashboard-host=0.0.0.0 --dashboard-port=8265
   fi
-  bash "${example_path}" 2>&1 | tee "${log_path}"
+  run_with_deadline "$log_path" bash "$example_path"
   verify_slime_run "${log_path}"
 }
 
@@ -211,7 +236,8 @@ run_slime_python() {
   export MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
 
   local log_path="${CI_OUTPUT_DIR}/upstream-example.log"
-  python3 "${example_path}" 2>&1 | tee "${log_path}"
+  export -f ray hf
+  run_with_deadline "$log_path" python3 "$example_path"
   verify_slime_run "${log_path}"
 }
 
@@ -233,7 +259,7 @@ run_qwen35_9b_fully_async() {
   export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
 
   local log_path="${CI_OUTPUT_DIR}/upstream-example.log"
-  bash "${example_path}" 2>&1 | tee "${log_path}"
+  run_with_deadline "$log_path" bash "$example_path"
 
   ray status | tee "${CI_OUTPUT_DIR}/ray-status.log"
   grep -Eq '/4(\.0+)? NPU([[:space:]]|$)' "${CI_OUTPUT_DIR}/ray-status.log" || {
@@ -282,7 +308,7 @@ run_qwen25_05b_fully_async() {
   export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
 
   local log_path="${CI_OUTPUT_DIR}/upstream-example.log"
-  bash "${example_path}" 2>&1 | tee "${log_path}"
+  run_with_deadline "$log_path" bash "$example_path"
 
   ray status | tee "${CI_OUTPUT_DIR}/ray-status.log"
   grep -Eq '/4(\.0+)? NPU([[:space:]]|$)' "${CI_OUTPUT_DIR}/ray-status.log" || {
@@ -478,6 +504,7 @@ rollout_num_gpus: 4
 eval_interval: 1
 skip_eval_before_train: true
 YAML
+  export SLIME_CI_DISABLE_ROLLOUT_OFFLOAD=1
   run_slime_shell "${example_path}" 4 "${config}"
 }
 
@@ -577,6 +604,7 @@ actor_num_gpus_per_node: 4
 rollout_num_gpus: 4
 rollout_num_gpus_per_engine: 2
 YAML
+  export SLIME_CI_DISABLE_ROLLOUT_OFFLOAD=1
   run_slime_shell "${example_path}" 4 "${config}"
 }
 
@@ -589,7 +617,7 @@ rollout_batch_size: 8
 global_batch_size: 8
 actor_num_nodes: 1
 actor_num_gpus_per_node: 4
-tensor_model_parallel_size: 1
+tensor_model_parallel_size: ${RETOOL_SFT_TP:-1}
 eval_interval: null
 save: null
 save_interval: null
@@ -603,7 +631,7 @@ YAML
   run_slime_shell "${example_path}" 4 "${config}"
 }
 
-start_search_smoke_server() {
+submit_search_r1() (
   local server_path="${CI_OUTPUT_DIR}/search-smoke-server.py"
   cat > "${server_path}" <<'PY'
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -629,9 +657,12 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", 8000), Handler).serve_forever()
 PY
   python3 "${server_path}" &
-  SEARCH_SMOKE_PID=$!
-  trap 'kill "${SEARCH_SMOKE_PID}" 2>/dev/null || true' RETURN
-}
+  local server_pid=$!
+  trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+  timeout 10s bash -c 'until curl -fsS -X POST http://127.0.0.1:8000/retrieve -d "{}" >/dev/null 2>&1; do sleep 1; done' || return
+  kill -0 "$server_pid" || return
+  command ray "$@"
+)
 
 run_search_r1_qwen25_3b() {
   local example_path=$1
@@ -644,7 +675,8 @@ rollout_num_gpus: 4
 rollout_num_gpus_per_engine: 2
 rollout_max_response_len: 128
 YAML
-  start_search_smoke_server
+  # Start the stub at submission, after the upstream launcher stops old Python processes.
+  export -f submit_search_r1
   run_slime_shell "${example_path}" 4 "${config}"
 }
 
@@ -659,6 +691,7 @@ rollout_num_gpus: 4
 rollout_num_gpus_per_engine: 2
 rollout_max_response_len: 512
 YAML
+  export SLIME_CI_DISABLE_ROLLOUT_OFFLOAD=1
   run_slime_shell "${example_path}" 4 "${config}"
 }
 

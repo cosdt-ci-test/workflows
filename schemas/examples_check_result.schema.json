@@ -54,8 +54,12 @@
           "project",
           "status",
           "scan_repo",
+          "scanned_count",
+          "recorded_count",
+          "supported_count",
+          "unsupported_count",
           "missing_paths",
-          "stale_paths",
+          "unmatched_paths",
           "detail"
         ],
         "properties": {
@@ -89,22 +93,32 @@
           "scanned_count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Number of reconciliation units scanned upstream."
+            "description": "Number of deduplicated upstream files scanned under scan.root by scan.include_extensions (plus scan.paths) minus scan.exclude."
           },
           "recorded_count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Number of recorded entries (supported upstream paths + unsupported strings)."
+            "description": "Number of deduplicated upstream entries recorded in the manifest (supported upstream paths + unsupported strings)."
+          },
+          "supported_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of deduplicated entries in the manifest's supported list."
+          },
+          "unsupported_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of deduplicated entries in the manifest's unsupported list."
           },
           "missing_paths": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Upstream units not covered by any exclude/supported/unsupported entry. Non-empty => failed."
+            "description": "Scanned upstream files not covered by any supported/unsupported entry. Non-empty => failed."
           },
-          "stale_paths": {
+          "unmatched_paths": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Covering entries (supported/unsupported/exclude) that match no upstream unit. Info only, never fails."
+            "description": "Manifest entries (upstream supported/unsupported) that match no scanned file. Info only, never fails."
           },
           "detail": {
             "type": "string",

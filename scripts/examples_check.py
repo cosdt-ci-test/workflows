@@ -140,10 +140,16 @@ def load_manifest(path: Path) -> dict:
     supported = data.get('supported') or []
     if not isinstance(supported, list):
         raise ConfigError('supported must be a list')
+    seen_supported: set[str] = set()
+    unique_supported_count = 0
     recorded: list[str] = []
     for entry in supported:
         if not isinstance(entry, dict):
             raise ConfigError('supported entries must be mappings')
+        fingerprint = json.dumps(entry, sort_keys=True, ensure_ascii=False, default=str)
+        if fingerprint not in seen_supported:
+            seen_supported.add(fingerprint)
+            unique_supported_count += 1
         if entry.get('source', 'upstream') == 'project':
             continue
         path_value = entry.get('path')
@@ -154,7 +160,9 @@ def load_manifest(path: Path) -> dict:
     if not isinstance(unsupported, list) or not all(
             isinstance(item, str) for item in unsupported):
         raise ConfigError('unsupported must be a list of strings')
-    recorded.extend(unsupported)
+    unique_unsupported = list(dict.fromkeys(unsupported))
+    recorded.extend(unique_unsupported)
+    unique_recorded = list(dict.fromkeys(recorded))
     scan = data.get('scan')
     scan = scan if isinstance(scan, dict) else {}
     config = build_scan_config(scan)
@@ -169,7 +177,9 @@ def load_manifest(path: Path) -> dict:
     return {
         'scan_config': config,
         'skip_detail': skip_detail,
-        'recorded': recorded,
+        'recorded': unique_recorded,
+        'supported_count': unique_supported_count,
+        'unsupported_count': len(unique_unsupported),
     }
 
 
@@ -190,7 +200,9 @@ def scan_units(repo_root: Path, cfg: dict) -> list[str]:
     missing = sorted({path for path in cfg['paths'] if not (repo_root / path).is_file()})
     if missing:
         raise ScanPathMissing(', '.join(missing))
-    return sorted(found.union(cfg['paths']))
+    combined = found.union(cfg['paths'])
+    exclude = cfg['exclude']
+    return sorted(path for path in combined if not covered(path, exclude))
 
 
 def materialize_skeleton(paths: list[str], root: Path) -> None:
@@ -202,28 +214,28 @@ def materialize_skeleton(paths: list[str], root: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# reconciliation (§2.4)
+# reconciliation
 # ---------------------------------------------------------------------------
 
+def _matches_prefix(path: str, entry: str) -> bool:
+    norm = entry.rstrip('/')
+    return bool(norm) and (path == norm or path.startswith(norm + '/'))
+
+
 def covered(path: str, covering: list[str]) -> bool:
-    for entry in covering:
-        norm = entry.rstrip('/')
-        if path == norm or path.startswith(norm + '/'):
-            return True
-    return False
+    return any(_matches_prefix(path, entry) for entry in covering)
 
 
-def reconcile(units: list[str], recorded: list[str],
-              exclude: list[str]) -> dict:
-    covering = list(recorded) + list(exclude)
-    missing = [p for p in units if not covered(p, covering)]
-    stale = [r for r in covering if not _entry_matches(r, units)]
-    return {'missing': missing, 'stale': stale}
+def reconcile(units: list[str], recorded: list[str]) -> dict:
+    unique_units = list(dict.fromkeys(units))
+    unique_recorded = list(dict.fromkeys(recorded))
+    missing = [p for p in unique_units if not covered(p, unique_recorded)]
+    unmatched = [r for r in unique_recorded if not _entry_matches(r, unique_units)]
+    return {'missing': missing, 'unmatched': unmatched}
 
 
 def _entry_matches(entry: str, units: list[str]) -> bool:
-    norm = entry.rstrip('/')
-    return any(p == norm or p.startswith(norm + '/') for p in units)
+    return any(_matches_prefix(path, entry) for path in units)
 
 
 # ---------------------------------------------------------------------------
@@ -327,20 +339,28 @@ def fetch_tree_with_retry(repo: str, default_branch: str, token: str | None,
 # per-project check
 # ---------------------------------------------------------------------------
 
-def check_project(project: str, info: dict, manifest_path: Path,
-                  fetcher) -> dict:
-    """Return one projects[] entry; never raises (failures become statuses)."""
-    result = {
+def _empty_project_result(project: str, scan_repo: str,
+                          detail: str = '') -> dict:
+    return {
         'project': project,
         'status': 'error',
-        'scan_repo': info.get('examples_repo') or info.get('upstream_repo') or '',
+        'scan_repo': scan_repo,
         'target_ref': '',
         'scanned_count': 0,
         'recorded_count': 0,
+        'supported_count': 0,
+        'unsupported_count': 0,
         'missing_paths': [],
-        'stale_paths': [],
-        'detail': '',
+        'unmatched_paths': [],
+        'detail': detail,
     }
+
+
+def check_project(project: str, info: dict, manifest_path: Path,
+                  fetcher) -> dict:
+    """Return one projects[] entry; never raises (failures become statuses)."""
+    scan_repo = info.get('examples_repo') or info.get('upstream_repo') or ''
+    result = _empty_project_result(project, scan_repo)
     try:
         if not info.get('upstream_repo'):
             raise ConfigError('thin workflow lacks with.upstream_repo')
@@ -350,6 +370,8 @@ def check_project(project: str, info: dict, manifest_path: Path,
         return result
     recorded = manifest['recorded']
     result['recorded_count'] = len(recorded)
+    result['supported_count'] = manifest['supported_count']
+    result['unsupported_count'] = manifest['unsupported_count']
     cfg = manifest['scan_config']
     if cfg is None:
         result['status'] = 'skipped'
@@ -375,9 +397,9 @@ def check_project(project: str, info: dict, manifest_path: Path,
             result['detail'] = f'scan-path-missing: {exc}'
             return result
     result['scanned_count'] = len(units)
-    outcome = reconcile(units, recorded, cfg['exclude'])
+    outcome = reconcile(units, recorded)
     result['missing_paths'] = outcome['missing']
-    result['stale_paths'] = outcome['stale']
+    result['unmatched_paths'] = outcome['unmatched']
     if outcome['missing']:
         result['status'] = 'failed'
     else:
@@ -399,8 +421,8 @@ def render_summary(result: dict) -> str:
          f"error {result['summary']['error']}, "
          f"skipped {result['summary']['skipped']}"),
         '',
-        '| project | status | scan_repo@ref | scanned | recorded | missing | stale | detail |',
-        '| --- | --- | --- | --- | --- | --- | --- | --- |',
+        '| project | status | scan_repo@ref | scanned | recorded | supported | unsupported | missing | unmatched | detail |',
+        '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ]
     for entry in result['projects']:
         ref = entry.get('target_ref') or '–'
@@ -409,8 +431,10 @@ def render_summary(result: dict) -> str:
             f"| {entry['scan_repo']}@{ref} "
             f"| {entry.get('scanned_count', 0)} "
             f"| {entry.get('recorded_count', 0)} "
+            f"| {entry.get('supported_count', 0)} "
+            f"| {entry.get('unsupported_count', 0)} "
             f"| {len(entry['missing_paths'])} "
-            f"| {len(entry['stale_paths'])} "
+            f"| {len(entry['unmatched_paths'])} "
             f"| {entry['detail']} |")
     if result.get('not_in_scope'):
         lines.append('')
@@ -489,18 +513,14 @@ def run(args: argparse.Namespace) -> int:
             time.sleep(INTER_PROJECT_PAUSE_SECONDS)
         info = thin[name]
         prefer_release = not info.get('examples_repo')
-        fetcher = (lambda repo, branch, _t=token, _p=prefer_release:
-                   fetch_tree_with_retry(repo, branch, _t, _p))
+
+        def fetcher(repo: str, branch: str, _t=token, _p=prefer_release) -> dict:
+            return fetch_tree_with_retry(repo, branch, _t, _p)
         manifest_path = projects_root / name / 'examples_manifest.yaml'
         if not manifest_path.is_file():
-            projects.append({
-                'project': name, 'status': 'error',
-                'scan_repo': info.get('examples_repo')
-                or info.get('upstream_repo') or '',
-                'target_ref': '', 'scanned_count': 0, 'recorded_count': 0,
-                'missing_paths': [], 'stale_paths': [],
-                'detail': 'config: examples_manifest.yaml not found',
-            })
+            scan_repo = info.get('examples_repo') or info.get('upstream_repo') or ''
+            projects.append(_empty_project_result(
+                name, scan_repo, 'config: examples_manifest.yaml not found'))
             continue
         projects.append(check_project(name, info, manifest_path, fetcher))
 

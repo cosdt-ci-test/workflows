@@ -7,7 +7,7 @@ scan:
 
 # 看护 release 线（workflow target_ref 留空，由引擎按 latest release
 # 解析）。supported 配方用专用镜像 ghcr.io/hwvanici/areal_npu:v1.0.5-a2
-# （国内源 ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2）；镜像内的
+# （国内源 ghcr.io/hwvanici/areal_npu:v1.0.5-a2）；镜像内的
 # vllm 栈由 setup_example.sh §1b 换装 0.22.1 线以匹配 v2.x 代码布局。
 # 通用配方：
 # - 双卡 colocate：rollout vllm:d1p1t2 + actor fsdp:d2p1t1；offload 解
@@ -27,7 +27,7 @@ supported:
     profile: areal-swe-sft
     runner: linux-aarch64-a2-2
     npu_devices: '0,1'
-    image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+    image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
     overlay_args:
       - --config examples/math/gsm8k_sft.yaml
       - scheduler.type=local
@@ -54,7 +54,7 @@ supported:
   #   profile: areal-tau2-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/tau2/config_1.7b_airline.yaml
   #     - cluster.n_gpus_per_node=1
@@ -90,7 +90,7 @@ supported:
   #   profile: areal-vlm-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/vlm_npu/qwen2_5_vl_3b_geometry3k_grpo.yaml
   #     - scheduler.type=local
@@ -119,7 +119,7 @@ supported:
   #   profile: areal-math-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/math/gsm8k_grpo_npu.yaml
   #     - scheduler.type=local
@@ -143,7 +143,7 @@ supported:
     profile: areal-math-sft
     runner: linux-aarch64-a2-2
     npu_devices: '0,1'
-    image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+    image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
     overlay_args:
       - --config examples/math/gsm8k_sft.yaml
       - scheduler.type=local
@@ -161,7 +161,7 @@ supported:
   #   profile: areal-math-boba
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/math/boba_grpo.yaml
   #     - scheduler.type=local
@@ -189,7 +189,7 @@ supported:
   #   profile: areal-countdown-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/countdown/train_config.yaml
   #     - scheduler.type=local
@@ -213,7 +213,7 @@ supported:
   #   profile: areal-math-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/multi_turn_math/gsm8k_grpo_mt.yaml
   #     - scheduler.type=local
@@ -239,7 +239,7 @@ supported:
   #   profile: areal-vlm-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/vlm/clevr_count_70k_grpo.yaml
   #     - scheduler.type=local
@@ -268,7 +268,7 @@ supported:
   #   profile: areal-tir-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/tir/tir_math_config.yaml
   #     - cluster.n_gpus_per_node=2
@@ -297,7 +297,7 @@ supported:
   #   profile: areal-scaffold-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/scaffolding/gsm8k_rlvr_scaffolding.yaml
   #     - +scheduler.type=local
@@ -326,7 +326,7 @@ supported:
   #   profile: areal-agents-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/openai_agents/config.yaml
   #     - scheduler.type=local
@@ -356,7 +356,7 @@ supported:
   #   profile: areal-camel-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/camel/config.yaml
   #     - scheduler.type=local
@@ -381,7 +381,7 @@ supported:
   #   profile: areal-agents-grpo
   #   runner: linux-aarch64-a2-2
   #   npu_devices: '0,1'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/agent_workflow/config.yaml
   #     - scheduler.type=local
@@ -410,7 +410,7 @@ supported:
   #   profile: areal-hermes-grpo
   #   runner: linux-aarch64-a2-1
   #   npu_devices: '0'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/hermes/config.yaml
   #     - rollout.backend=vllm:d1p1t1
@@ -435,7 +435,7 @@ supported:
   #   profile: areal-openclaw-grpo
   #   runner: linux-aarch64-a2-1
   #   npu_devices: '0'
-  #   image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+  #   image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
   #   overlay_args:
   #     - --config examples/openclaw/config.yaml
   #     - rollout.backend=vllm:d1p1t1
@@ -460,7 +460,7 @@ supported:
     profile: areal-online-rollout
     runner: linux-aarch64-a2-1
     npu_devices: '0'
-    image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+    image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
     overlay_args:
       - --config examples/experimental/inference_service/online_rollout.yaml
       - rollout.backend=vllm:d1p1t1
@@ -481,7 +481,7 @@ supported:
     profile: areal-tau2-grpo
     runner: linux-aarch64-a2-2
     npu_devices: '0'
-    image: ghcr.nju.edu.cn/hwvanici/areal_npu:v1.0.5-a2
+    image: ghcr.io/hwvanici/areal_npu:v1.0.5-a2
     overlay_args:
       - --config examples/experimental/inference_service/tau2_rollout.yaml
       - cluster.n_gpus_per_node=1

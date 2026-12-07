@@ -93,7 +93,7 @@
           "scanned_count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Number of deduplicated upstream files scanned under scan.root by scan.include_extensions (plus scan.paths) minus scan.exclude."
+            "description": "Number of deduplicated upstream files scanned under scan.root by scan.include_extensions and/or listed in scan.paths, minus scan.exclude."
           },
           "recorded_count": {
             "type": "integer",

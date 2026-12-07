@@ -94,20 +94,7 @@ def _normalize_extensions(value) -> tuple[str, ...]:
     return tuple(exts)
 
 
-def build_scan_config(scan: dict) -> dict | None:
-    """Translate the scan section. None means the project is skipped."""
-    if not isinstance(scan, dict) or 'root' not in scan:
-        return None
-    root = scan['root']
-    if not isinstance(root, str):
-        raise ConfigError('scan.root must be a string')
-    unit = scan.get('unit') or 'files'
-    if unit in LEGACY_DIRECTORY_UNITS:
-        return None
-    if unit != 'files':
-        raise ConfigError('scan.unit only supports files. Use scan.include_extensions.')
-    extensions = _normalize_extensions(scan.get('include_extensions'))
-    paths = scan.get('paths', [])
+def _validate_paths(paths) -> list[str]:
     if not isinstance(paths, list):
         raise ConfigError('scan.paths must be a list of file paths')
     for value in paths:
@@ -117,10 +104,40 @@ def build_scan_config(scan: dict) -> dict | None:
         if (not path.parts or path.is_absolute() or '..' in path.parts
                 or path.as_posix() != value or '\\' in value or PureWindowsPath(value).drive):
             raise ConfigError(f'scan.paths requires a repository-relative file path: {value!r}')
+    return list(dict.fromkeys(paths))
+
+
+def build_scan_config(scan: dict) -> dict | None:
+    """Translate the scan section. None means the project is skipped."""
+    if not isinstance(scan, dict):
+        return None
+    has_root = 'root' in scan
+    has_paths = 'paths' in scan
+    if not has_root and not has_paths:
+        return None
+    unit = scan.get('unit') or 'files'
+    if unit in LEGACY_DIRECTORY_UNITS:
+        return None
+    if unit != 'files':
+        raise ConfigError('scan.unit only supports files. Use scan.include_extensions.')
+    paths = _validate_paths(scan.get('paths', []))
     exclude = scan.get('exclude') or []
     if not isinstance(exclude, list) or not all(
             isinstance(item, str) for item in exclude):
         raise ConfigError('scan.exclude must be a list of strings')
+    if not has_root:
+        if not paths:
+            return None
+        return {
+            'root': None,
+            'include_extensions': (),
+            'paths': paths,
+            'exclude': exclude,
+        }
+    root = scan['root']
+    if not isinstance(root, str):
+        raise ConfigError('scan.root must be a string')
+    extensions = _normalize_extensions(scan.get('include_extensions'))
     return {
         'root': root,
         'include_extensions': extensions,
@@ -168,10 +185,11 @@ def load_manifest(path: Path) -> dict:
     config = build_scan_config(scan)
     skip_detail = ''
     if config is None:
-        if 'root' in scan:
-            skip_detail = f"scan.unit={scan['unit']} retired. Use scan.include_extensions."
+        unit = scan.get('unit')
+        if unit in LEGACY_DIRECTORY_UNITS:
+            skip_detail = f"scan.unit={unit} retired. Use scan.include_extensions."
         elif 'paths' in scan:
-            skip_detail = 'scan.paths allowlist, no tree scan declared'
+            skip_detail = 'scan.paths empty, no scan target declared'
         else:
             skip_detail = 'no scan section, no tree scan declared'
     return {
@@ -188,15 +206,17 @@ def load_manifest(path: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 def scan_units(repo_root: Path, cfg: dict) -> list[str]:
-    examples_root = repo_root / cfg['root']
-    if not examples_root.is_dir():
-        raise ScanRootMissing(f"{cfg['root'] or '.'}/ not found under {repo_root}")
-    extensions = cfg['include_extensions']
-    found = {
-        path.relative_to(repo_root).as_posix()
-        for path in examples_root.rglob('*')
-        if path.suffix in extensions and path.is_file()
-    }
+    found: set[str] = set()
+    if cfg['root'] is not None:
+        examples_root = repo_root / cfg['root']
+        if not examples_root.is_dir():
+            raise ScanRootMissing(f"{cfg['root'] or '.'}/ not found under {repo_root}")
+        extensions = cfg['include_extensions']
+        found = {
+            path.relative_to(repo_root).as_posix()
+            for path in examples_root.rglob('*')
+            if path.suffix in extensions and path.is_file()
+        }
     missing = sorted({path for path in cfg['paths'] if not (repo_root / path).is_file()})
     if missing:
         raise ScanPathMissing(', '.join(missing))

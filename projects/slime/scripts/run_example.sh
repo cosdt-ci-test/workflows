@@ -70,6 +70,8 @@ run_qwen35_9b_fully_async() (
   source /usr/local/Ascend/nnal/atb/set_env.sh
   set -u
   export SLIME_ACCELERATOR=npu
+  # A2/A3 GDN kernels require a BF16 recurrent state.
+  export SGLANG_MAMBA_SSM_DTYPE=bfloat16
 
   export NUM_GPUS=4 ACTOR_GPUS=2 ROLLOUT_GPUS=2
   export RAY_OVERRIDE_RESOURCES='{"GPU":0,"NPU":4}'
@@ -431,6 +433,8 @@ YAML
   source /usr/local/Ascend/nnal/atb/set_env.sh
   set -u
   export SLIME_ACCELERATOR=npu
+  # A2/A3 GDN kernels require a BF16 recurrent state.
+  export SGLANG_MAMBA_SSM_DTYPE=bfloat16
   export WANDB_KEY=offline
   export WANDB_API_KEY=offline
   export WANDB_MODE=offline
@@ -558,6 +562,8 @@ YAML
   source /usr/local/Ascend/nnal/atb/set_env.sh
   set -u
   export SLIME_ACCELERATOR=npu
+  # A2/A3 GDN kernels require a BF16 recurrent state.
+  export SGLANG_MAMBA_SSM_DTYPE=bfloat16
   export SLIME_SCRIPT_NUM_GPUS="4"
   export WANDB_KEY=offline
   export WANDB_API_KEY=offline

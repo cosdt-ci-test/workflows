@@ -45,6 +45,7 @@ setup_qwen25_05b_fully_async() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -75,6 +76,43 @@ setup_qwen25_05b_fully_async() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   # The original launcher sets its own PYTHONPATH and expects Megatron here.
   ln -sT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -111,14 +149,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -127,14 +172,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -148,14 +200,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", allow_patterns=['dapo-math-17k.jsonl'])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
     then
       break
@@ -222,6 +281,7 @@ setup_qwen35_9b_fully_async() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -252,6 +312,43 @@ setup_qwen35_9b_fully_async() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   # The original launcher sets its own PYTHONPATH and expects Megatron here.
   ln -sT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -307,14 +404,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -323,14 +427,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -344,14 +455,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", allow_patterns=['dapo-math-17k.jsonl'])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
     then
       break
@@ -417,6 +535,7 @@ setup_qwen3_4b_fp8() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -448,6 +567,43 @@ setup_qwen3_4b_fp8() (
       bash "$ci_installer"
   )
 
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
+
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
   local site_packages
@@ -462,6 +618,17 @@ setup_qwen3_4b_fp8() (
   source /usr/local/Ascend/ascend-toolkit/set_env.sh
   source /usr/local/Ascend/nnal/atb/set_env.sh
   set -u
+  # Ray jobs may replace PYTHONPATH. Keep the toolkit on the interpreter search path.
+  printf '%s\n' "${PYTHONPATH:-}" | tr ':' '\n' |
+    awk '/^\/usr\/local\/Ascend\// && !seen[$0]++' > "$site_packages/slime_ascend_toolkit.pth"
+  if ! python -c 'import acl'; then
+    local acl_module
+    acl_module=$(find -L /usr/local/Ascend/ascend-toolkit /usr/local/Ascend/driver \
+      -type f \( -name 'acl.so' -o -name 'acl.cpython-312-*.so' \) -print -quit)
+    test -n "$acl_module" || { echo 'CANN Python binding acl is missing from the runner image' >&2; return 1; }
+    dirname "$acl_module" >> "$site_packages/slime_ascend_toolkit.pth"
+    python -c 'import acl'
+  fi
   export SLIME_ACCELERATOR=npu
   export HCCL_HOST_SOCKET_PORT_RANGE=60000-60050
   export HCCL_NPU_SOCKET_PORT_RANGE=61000-61050
@@ -495,14 +662,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -511,14 +685,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -549,14 +730,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name dapo-math-17k.jsonl -print -quit)
@@ -569,14 +757,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -605,14 +800,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name aime-2024.jsonl -print -quit)
@@ -625,14 +827,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -697,6 +906,7 @@ setup_eval_multi_task() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -727,6 +937,43 @@ setup_eval_multi_task() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -775,14 +1022,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -791,14 +1045,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -829,14 +1090,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name dapo-math-17k.jsonl -print -quit)
@@ -849,14 +1117,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -885,14 +1160,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name aime-2024.jsonl -print -quit)
@@ -905,14 +1187,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -938,14 +1227,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name gpqa_eval.jsonl -print -quit)
@@ -958,14 +1254,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -991,14 +1294,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name IFBench_eval.jsonl -print -quit)
@@ -1011,14 +1321,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1079,6 +1396,7 @@ setup_geo3k_vlm() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -1110,6 +1428,43 @@ setup_geo3k_vlm() (
       bash "$ci_installer"
   )
 
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
+
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
   local site_packages
@@ -1124,6 +1479,9 @@ setup_geo3k_vlm() (
   source /usr/local/Ascend/ascend-toolkit/set_env.sh
   source /usr/local/Ascend/nnal/atb/set_env.sh
   set -u
+  # Ray jobs may replace PYTHONPATH. Keep the toolkit on the interpreter search path.
+  printf '%s\n' "${PYTHONPATH:-}" | tr ':' '\n' |
+    awk '/^\/usr\/local\/Ascend\// && !seen[$0]++' > "$site_packages/slime_ascend_toolkit.pth"
   export SLIME_ACCELERATOR=npu
   export HCCL_HOST_SOCKET_PORT_RANGE=60000-60050
   export HCCL_NPU_SOCKET_PORT_RANGE=61000-61050
@@ -1161,14 +1519,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -1177,14 +1542,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1201,14 +1573,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -1217,14 +1596,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1308,6 +1694,7 @@ setup_geo3k_vlm_multi_turn() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -1339,6 +1726,43 @@ setup_geo3k_vlm_multi_turn() (
       bash "$ci_installer"
   )
 
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
+
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
   local site_packages
@@ -1353,6 +1777,9 @@ setup_geo3k_vlm_multi_turn() (
   source /usr/local/Ascend/ascend-toolkit/set_env.sh
   source /usr/local/Ascend/nnal/atb/set_env.sh
   set -u
+  # Ray jobs may replace PYTHONPATH. Keep the toolkit on the interpreter search path.
+  printf '%s\n' "${PYTHONPATH:-}" | tr ':' '\n' |
+    awk '/^\/usr\/local\/Ascend\// && !seen[$0]++' > "$site_packages/slime_ascend_toolkit.pth"
   export SLIME_ACCELERATOR=npu
   export HCCL_HOST_SOCKET_PORT_RANGE=60000-60050
   export HCCL_NPU_SOCKET_PORT_RANGE=61000-61050
@@ -1390,14 +1817,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -1406,14 +1840,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1430,14 +1871,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -1446,14 +1894,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1523,6 +1978,7 @@ setup_qwen3_30b_a3b_multi_agent() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -1553,6 +2009,43 @@ setup_qwen3_30b_a3b_multi_agent() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -1601,14 +2094,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -1617,14 +2117,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1637,13 +2144,23 @@ PY
   unset MODEL_ARGS
   # shellcheck source=/dev/null
   source "$SLIME_ROOT/$model_config"
-  torchrun --standalone --nproc-per-node 4 tools/convert_hf_to_torch_dist.py \
-    "${MODEL_ARGS[@]}" --hf-checkpoint "$model_dir" --save "${model_dir}_torch_dist"
-  test -s "${model_dir}_torch_dist/latest_checkpointed_iteration.txt"
+  local checkpoint_dir="${model_dir}_torch_dist"
+  local conversion_log="${model_dir}_convert.log"
+  if ! torchrun --standalone --nproc-per-node 4 tools/convert_hf_to_torch_dist.py \
+    "${MODEL_ARGS[@]}" --hf-checkpoint "$model_dir" --save "$checkpoint_dir" 2>&1 | tee "$conversion_log"; then
+    if ! grep -Fq 'Communication_Error_Get_Socket' "$conversion_log"; then
+      return 1
+    fi
+    echo 'HCCL socket setup timed out. Retrying conversion with a fresh checkpoint directory.'
+    checkpoint_dir=$(mktemp -d "${model_dir}_torch_dist_retry.XXXXXX")
+    torchrun --standalone --nproc-per-node 4 tools/convert_hf_to_torch_dist.py \
+      "${MODEL_ARGS[@]}" --hf-checkpoint "$model_dir" --save "$checkpoint_dir"
+  fi
+  test -s "$checkpoint_dir/latest_checkpointed_iteration.txt"
 
   export MODEL_DIR="$model_dir"
   printf 'MODEL_DIR=%s\n' "$MODEL_DIR" >> "$GITHUB_ENV"
-  export MODEL_TORCH_DIST="${model_dir}_torch_dist"
+  export MODEL_TORCH_DIST="$checkpoint_dir"
   printf 'MODEL_TORCH_DIST=%s\n' "$MODEL_TORCH_DIST" >> "$GITHUB_ENV"
   local dataset_dir
   mkdir -p "$GITHUB_WORKSPACE/slime-assets"
@@ -1655,14 +2172,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name dapo-math-17k.jsonl -print -quit)
@@ -1675,14 +2199,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1746,6 +2277,7 @@ setup_qwen3_8b_opd_megatron() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -1776,6 +2308,43 @@ setup_qwen3_8b_opd_megatron() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -1824,14 +2393,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -1840,14 +2416,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1880,14 +2463,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name dapo-math-17k.jsonl -print -quit)
@@ -1900,14 +2490,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -1971,6 +2568,7 @@ setup_qwen3_8b_opd_sglang() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -2001,6 +2599,43 @@ setup_qwen3_8b_opd_sglang() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -2049,14 +2684,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -2065,14 +2707,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -2104,14 +2753,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -2120,14 +2776,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -2148,14 +2811,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name dapo-math-17k.jsonl -print -quit)
@@ -2168,14 +2838,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -2239,6 +2916,7 @@ setup_retool_qwen3_4b_rl() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -2269,6 +2947,43 @@ setup_retool_qwen3_4b_rl() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -2318,14 +3033,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -2334,14 +3056,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -2372,14 +3101,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name dapo-math-17k.jsonl -print -quit)
@@ -2392,14 +3128,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -2428,14 +3171,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name aime-2024.jsonl -print -quit)
@@ -2448,14 +3198,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -2520,6 +3277,7 @@ setup_retool_qwen3_4b_sft() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -2550,6 +3308,43 @@ setup_retool_qwen3_4b_sft() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -2598,14 +3393,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -2614,14 +3416,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -2703,6 +3512,7 @@ setup_search_r1_qwen25_3b() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -2733,6 +3543,43 @@ setup_search_r1_qwen25_3b() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -2784,14 +3631,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -2800,14 +3654,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -2887,6 +3748,7 @@ setup_strands_qwen3_8b() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -2917,6 +3779,43 @@ setup_strands_qwen3_8b() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -2966,14 +3865,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -2982,14 +3888,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -3020,14 +3933,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name dapo-math-17k.jsonl -print -quit)
@@ -3040,14 +3960,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -3076,14 +4003,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name aime-2024.jsonl -print -quit)
@@ -3096,14 +4030,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -3168,6 +4109,7 @@ setup_qwen3_4b_mis() (
     -e 's/1fec018f7842f505cdf13555a0bd948e4f5b6c8b0ef2c6a4dc800d1df8373e97/${kernel_sha256}/' \
     -e 's|https://obs-memfabric-hybrid[.]obs[.]cn-north-4[.]myhuaweicloud[.]com/[^[:space:]]*/memfabric_hybrid-1[.]2[.]1-[^[:space:]]*[.]whl|memfabric-hybrid==1.2.1|' \
     -e 's/^git checkout 2b8529f94c3fd10497bf772bdc5b448b7ed4659a$/git checkout cb43bfcd033686c9ad90765db337bf4866c7460d/' \
+    -e '\#^pip install torch==2[.]10[.]0 .*--index-url https://download[.]pytorch[.]org/whl/cpu[[:space:]]*$#s#$# || pip install https://download.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-linux_aarch64.whl https://download.pytorch.org/whl/cpu/torchvision-0.25.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl#' \\
     -e 's/^pip uninstall triton triton_ascend -y$/pip uninstall -y triton triton-ascend opencv-python/' \
     -e '/^source \/usr\/local\/Ascend\/ascend-toolkit\/set_env[.]sh$/i set +u' \
     -e '/^source \/usr\/local\/Ascend\/nnal\/atb\/set_env[.]sh$/a set -u' \
@@ -3198,6 +4140,43 @@ setup_qwen3_4b_mis() (
     GIT_COMMITTER_NAME='Slime examples CI' GIT_COMMITTER_EMAIL='slime-ci@users.noreply.github.com' \
       bash "$ci_installer"
   )
+
+  # Defer the optional Straw import until the selected data source needs it.
+  python - "$slime_root/slime/ray/rollout.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+import_line = "from slime.data.queue_data_source import QueueDataSource"
+attach_import = f"        {import_line}\n        from slime.ray.training_recovery import TrainingResume\n"
+if attach_import in source:
+    source = source.replace(attach_import, "        from slime.ray.training_recovery import TrainingResume\n", 1)
+    start = source.index("            if isinstance(self.data_source, QueueDataSource):", source.index("    def attach_training("))
+    end = source.index("        # The saved load boundary", start)
+    source = (
+        source[:start]
+        + '            if self.args.rollout_data_transport == "straw":\n'
+        + f"                {import_line}\n\n"
+        + "".join("    " + line for line in source[start:end].splitlines(keepends=True))
+        + source[end:]
+    )
+state_check = (
+    f"        {import_line}\n\n"
+    "        if isinstance(self.data_source, QueueDataSource):\n"
+    "            return self.data_source.manager_state()\n"
+)
+source = source.replace(
+    state_check,
+    '        if self.args.rollout_data_transport == "straw":\n'
+    f"            {import_line}\n\n"
+    "            if isinstance(self.data_source, QueueDataSource):\n"
+    "                return self.data_source.manager_state()\n",
+    1,
+)
+compile(source, str(path), "exec")
+path.write_text(source)
+PY
 
   ln -sfnT "$slime_root" /root/slime
   ln -sfnT "$deps_root/Megatron-LM" /root/Megatron-LM
@@ -3246,14 +4225,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     echo 'ModelScope download failed; trying Hugging Face' >&2
@@ -3262,14 +4248,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break
@@ -3300,14 +4293,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from modelscope import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset", cache_dir=os.environ["MODELSCOPE_CACHE"])
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging ModelScope snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
   then
     data_file=$(find "$dataset_dir" -type f -name dapo-math-17k.jsonl -print -quit)
@@ -3320,14 +4320,21 @@ PY
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from huggingface_hub import snapshot_download
 
 snapshot = snapshot_download(sys.argv[1], repo_type="dataset")
 destination = Path(sys.argv[2])
-destination.mkdir(parents=True, exist_ok=True)
+destination.parent.mkdir(parents=True, exist_ok=True)
 print(f"Staging Hugging Face snapshot {snapshot} into {destination}", flush=True)
-subprocess.run(["cp", "-aL", "--reflink=auto", "--", snapshot + "/.", str(destination)], check=True)
+# Concurrent hub downloads may leave temporary files beside completed shards.
+with TemporaryDirectory(dir=destination.parent, prefix=".slime-snapshot-") as staging:
+    for entry in Path(snapshot).iterdir():
+        if entry.name.startswith(".") or entry.name.endswith((".incomplete", ".lock", ".tmp")):
+            continue
+        subprocess.run(["cp", "-aL", "--reflink=auto", "--", str(entry), staging], check=True)
+    Path(staging).replace(destination)
 PY
       then
         break

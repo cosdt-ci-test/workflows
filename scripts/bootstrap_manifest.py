@@ -76,6 +76,25 @@ def _normalize_marker(unit: str, marker):
     return None
 
 
+def _normalize_scan_roots(value) -> tuple[str, ...]:
+    if value is None:
+        return (DEFAULT_SCAN_ROOT,)
+    if isinstance(value, str):
+        raw = [value]
+    elif isinstance(value, (list, tuple)) and value:
+        raw = list(value)
+    else:
+        raise SystemExit('scan.root must be a string or a non-empty list')
+    roots: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise SystemExit(
+                f'scan.root items must be strings, got {type(item).__name__}')
+        norm = item.rstrip('/') if item else ''
+        roots.append('' if norm == '.' else norm)
+    return tuple(dict.fromkeys(roots))
+
+
 def load_scan(scan: dict) -> dict:
     unit = scan.get('unit') or DEFAULT_SCAN_UNIT
     if unit not in SCAN_UNITS:
@@ -91,9 +110,10 @@ def load_scan(scan: dict) -> dict:
         default_extensions = DEFAULT_INCLUDE_EXTENSIONS
     # An explicitly empty root means the repo root itself (deepspeed /
     # torch.vision style); only an absent root falls back to examples/.
-    root = scan.get('root')
+    scan_roots = _normalize_scan_roots(scan.get('root'))
     return {
-        'scan_root': DEFAULT_SCAN_ROOT if root is None else root,
+        'scan_root': scan_roots[0],
+        'scan_roots': scan_roots,
         'unit': unit,
         'marker': _normalize_marker(unit, scan.get('marker')),
         'max_depth': max_depth,
@@ -136,22 +156,25 @@ def scan_directory_units(examples_root: Path, target_root: Path,
 
 
 def scan_examples(target_root: Path, scan: dict) -> list[str]:
-    examples_root = target_root / scan['scan_root']
-    if not examples_root.is_dir():
-        raise SystemExit(f"{scan['scan_root']}/ not found under {target_root}")
+    roots = scan.get('scan_roots') or (scan['scan_root'],)
+    found: list[str] = []
     unit = scan['unit']
-    if unit == 'directories':
-        found = scan_directory_units(
-            examples_root, target_root, scan['marker'], scan['max_depth'])
-    elif unit == 'mixed':
-        found = scan_directory_units(
-            examples_root, target_root, scan['marker'], scan['max_depth'])
-        found.extend(scan_file_units(
-            examples_root, target_root, scan['include_extensions'],
-            scan['max_depth']))
-    else:
-        found = scan_file_units(
-            examples_root, target_root, scan['include_extensions'])
+    for rel_root in roots:
+        examples_root = target_root / rel_root
+        if not examples_root.is_dir():
+            raise SystemExit(f"{rel_root or '.'}/ not found under {target_root}")
+        if unit == 'directories':
+            found.extend(scan_directory_units(
+                examples_root, target_root, scan['marker'], scan['max_depth']))
+        elif unit == 'mixed':
+            found.extend(scan_directory_units(
+                examples_root, target_root, scan['marker'], scan['max_depth']))
+            found.extend(scan_file_units(
+                examples_root, target_root, scan['include_extensions'],
+                scan['max_depth']))
+        else:
+            found.extend(scan_file_units(
+                examples_root, target_root, scan['include_extensions']))
     return sorted(set(found))
 
 
@@ -192,10 +215,18 @@ def render_supported_entry(
 
 
 def render_scan_section(scan: dict) -> list[str]:
-    lines = [
-        'scan:',
-        f"  root: {scan['scan_root']}",
-    ]
+    roots = scan.get('scan_roots') or (scan['scan_root'],)
+    if len(roots) == 1:
+        root_val = "''" if roots[0] == '' else roots[0]
+        lines = [
+            'scan:',
+            f'  root: {root_val}',
+        ]
+    else:
+        lines = ['scan:', '  root:']
+        for rel_root in roots:
+            root_val = "''" if rel_root == '' else rel_root
+            lines.append(f'    - {root_val}')
     unit = scan['unit']
     if unit == 'directories':
         lines.append('  unit: directories')
@@ -252,7 +283,7 @@ def render_manifest(
 
 def scan_from_args(args: argparse.Namespace) -> dict:
     raw: dict = {
-        'root': args.scan_root,
+        'root': args.scan_root if args.scan_root is not None else DEFAULT_SCAN_ROOT,
         'unit': args.unit,
         'max_depth': args.max_depth,
     }
@@ -275,9 +306,10 @@ def main() -> None:
     )
     parser.add_argument(
         '--scan-root',
-        default=DEFAULT_SCAN_ROOT,
+        action='append',
+        default=None,
         help='Directory under the target root to scan (default: examples; '
-             'pass an empty string for the repo root itself)',
+             'pass an empty string for the repo root itself). Repeatable.',
     )
     parser.add_argument(
         '--include-extension',

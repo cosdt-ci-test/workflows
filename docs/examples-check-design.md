@@ -174,7 +174,7 @@ stateDiagram-v2
 | 6 | `source: project` 条目 | ray 14、opencv 3、fla 1 | 剔除出记录集 | 无 |
 | 7 | 未声明树扫描：scan 段缺失或只有 `scan.paths` | ray（上游 example 分散无单一树，选择不覆盖）、flash-linear-attention（上游无用例） | `skipped`（绿，装载清单时即判定，跳过采集） | 无 |
 | 8 | `scan.exclude` 声明 | areal、diffusers | **本设计落地消费**（§2.6.2，与 supported/unsupported 同级掩盖，字面路径语义） | **areal 12 条、diffusers 8 条含通配符的 exclude 条目改写为完整路径**（`dir/**` 去后缀即目录；`**/xxx` 逐文件列出或按目录排除）——不改则这些条目全部落 stale，且它们原本想掩盖的 helper/测试文件成为 missing（failed，自然的强制力） |
-| 9 | `root: ''`（仓根） | deepspeed、torch.vision | **显式空串 = 仓根**：实测暴露的历史 bug 是 `'' or 'examples'` 回落成 `examples/`，已随 bootstrap 内联顺带修复；examples_check 按 §2.6 规格实现同一语义 | 无 |
+| 9 | `root: ''`（仓根）与多目录 `root` | deepspeed、torch.vision | **显式空串 / `.` = 仓根**；`scan.root` 同时兼容单路径字符串与非空路径列表（如 `[gallery, references]`），内部归一化去重后合并扫描 | 无 |
 | 10 | 分离模式 examples_repo | deepspeed | 从 deepspeed-examples.yml 的 `with.examples_repo` 读（运行 yaml 里已声明） | 无 |
 | 11 | 登记表指向与实际看护树不一致 | torch.vision（projects.yaml 写 `Ascend/vision`，实际看护 `pytorch/vision`）、onnxruntime（projects.yaml 写 `microsoft/onnxruntime`，实际看护 `microsoft/onnxruntime-inference-examples`，且该仓无 release 走默认分支） | **本检查不读 projects.yaml**，repo / 回落分支一律来自实际运行的 thin workflow（按构造正确，漂移不可能） | 无（对检查而言）；登记表数据错误作为独立待办另行修正，供人读与其他消费者 |
 | 12 | `max_depth` 声明于 files 单位下（引擎不消费） | aibrix、bitsandbytes | 按 bootstrap 内联实现的历史口径重放（不消费） | 另行规范化（删声明或让 files 单位消费），不在本设计范围，见 §5.4 |
@@ -193,7 +193,9 @@ stateDiagram-v2
 
 examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 时按字面路径与目录前缀语义从扫描文件集合中**集合扣除**（`scanned = (root_files ∪ scan.paths) − exclude`），而非简单的数量相减；因此 `scanned_count` 反映扣除排除项后实际待覆盖的上游文件数，且 `scan.exclude` 条目不会进入 `unmatched_paths`。`bootstrap_manifest.py` 不消费 exclude：它重新生成清单时整文件覆盖，exclude 段与 unsupported 注释本就需要人工回填（其 docstring 已注明）。
 
-#### 2.6.3 `scan.paths`（单独声明或与 `scan.root` 同时声明）
+#### 2.6.3 `scan.root`（单路径或多路径）与 `scan.paths`
+
+`scan.root` 支持填单个目录字符串，或非空目录路径列表（例如 `[gallery, references]`；`''` 或 `'.'` 表示仓库根目录，尾部 `/` 与重复项自动归一化去重）。列表中任一目录在上游不存在时，结果为 `error`，`detail` 以 `scan-root-missing` 开头。
 
 `scan.paths` 用于指定相对上游仓库根目录的显式文件路径，可与 `scan.root` 配合使用，也可在未声明 `scan.root` 时单独使用（例如 `ray`）。脚本会对 `scan.paths` 去重、校验路径在上游是否存在（不存在或指向目录时结果为 `error`，`detail` 以 `scan-path-missing` 开头），再与 `scan.root` 扫描结果合并去重并集合扣除 `scan.exclude` 后计入 `scanned`，随后与 `supported`、`unsupported` 对账。只有当 `scan` 段既无 `root` 也无非空 `paths` 时才判为 `skipped`。
 
@@ -438,4 +440,4 @@ examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` +
 | 2026-10-08 | 落地实现：`scripts/examples_check.py` + `.github/workflows/examples-check.yml` + `schemas/examples_check_result.schema.json` + `tests/test_examples_check.py`（34 用例，全仓 125 测试绿）；全量实跑 30/30（success 16 / failed 11 / skipped 2，数据见 §5.3）；实现期修复两处：curl 认证头插入错位、分离模式默认分支误用 `with.default_branch`（改为 repo 元数据解析） | 用户决策：按设计文档实现 |
 | 2026-10-08 | 移除 `--report-only` / `report_only` 输入（workflow、CLI、测试、§5.3 上线建议同步）：红绿从第一天起就是机器可读信号，不留逃生门 | 用户决策：不需要 report_only |
 | 2026-10-08 | 移除 `--project` 子集输入（workflow、CLI、测试同步）：全量 30 仓顺序执行仅 1–2 分钟，无需子集运行 | 用户决策：不需要，反正很快 |
-| 2026-12-07 | 改进统计口径与输出字段：① `scanned` 在集合层面扣除 `scan.exclude` 覆盖的文件，并将 `scan.paths`（含仅配 `scan.paths` 无 `scan.root` 的项目如 `ray`）去重后纳入 `scanned` 校验与计数；② 新增去重统计字段 `supported_count` / `unsupported_count`（Summary 对应 `supported` / `unsupported` 列），各计数均去重；③ `missing` 保留为 `scanned` 中未出现在 `supported`/`unsupported` 的文件；④ `stale_paths` 更名为 `unmatched_paths`（Summary 列 `unmatched`），仅检查 `supported`/`unsupported` 中未匹配 `scanned` 的条目；⑤ `examples-check.yml` 补全失败时 schema 校验并升级 `upload-artifact@v6` | 用户要求：更直观展示清单覆盖情况，避免非过期条目被误称为 stale，并将显式 `scan.paths` 纳入 `scanned` |
+| 2026-12-07 | 改进统计口径与输出字段：① `scanned` 在集合层面扣除 `scan.exclude` 覆盖的文件，并将 `scan.paths`（含仅配 `scan.paths` 无 `scan.root` 的项目如 `ray`）去重后纳入 `scanned` 校验与计数；② `scan.root` 升级支持单路径字符串与多路径列表（同步更新 `bootstrap_manifest.py` `--scan-root` 可重复）；③ 新增去重统计字段 `supported_count` / `unsupported_count`（Summary 对应 `supported` / `unsupported` 列），各计数均去重；④ `missing` 保留为 `scanned` 中未出现在 `supported`/`unsupported` 的文件；⑤ `stale_paths` 更名为 `unmatched_paths`（Summary 列 `unmatched`），仅检查 `supported`/`unsupported` 中未匹配 `scanned` 的条目；⑥ `examples-check.yml` 补全失败时 schema 校验并升级 `upload-artifact@v6` | 用户要求：更直观展示清单覆盖情况，避免非过期条目被误称为 stale，并将显式 `scan.paths` 纳入 `scanned`、支持多目录 `scan.root` |

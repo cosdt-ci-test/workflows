@@ -60,14 +60,13 @@ supported:
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     npu_devices: '0,1,2,3'
     timeout_minutes: 60
-  # 单步 smoke：4 卡 MIS。
+  # 单步 MIS：A2 八卡分开训练和推理，A3 四卡共用。
   - path: examples/train_infer_mismatch_helper/run-qwen3-4b-mis.sh
     profile: qwen3_4b_mis
-    runner: linux-aarch64-a2-4
+    runner: linux-aarch64-a2-8
     image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    npu_devices: '0,1,2,3'
     timeout_minutes: 60
 
 unsupported:

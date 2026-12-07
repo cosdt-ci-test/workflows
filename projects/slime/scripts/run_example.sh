@@ -1702,10 +1702,10 @@ PY
   export WANDB_KEY=offline
   export WANDB_API_KEY=offline
   export WANDB_MODE=offline
-  export RAY_OVERRIDE_RESOURCES="{\"GPU\":0,\"NPU\":4}"
+  export SLIME_CI_RAY_GPUS="${SLIME_CI_MIS_NPUS:?MIS setup did not report the NPU count}"
+  export RAY_OVERRIDE_RESOURCES="{\"GPU\":0,\"NPU\":${SLIME_CI_RAY_GPUS}}"
   export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
   export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
-  export SLIME_CI_RAY_GPUS="4"
   export SLIME_CI_CUSTOM_CONFIG="${config}"
   export SLIME_CI_HF_CHECKPOINT="${SLIME_CI_HF_CHECKPOINT:-${MODEL_DIR}}"
   export SLIME_CI_REF_LOAD="${SLIME_CI_REF_LOAD:-${MODEL_TORCH_DIST:-${MODEL_DIR}}}"
@@ -1751,8 +1751,10 @@ PY
         if [[ "${args[$index]}" == --address=* ]]; then
           args[$index]="--address=http://127.0.0.1:8265"
         elif [[ "${args[$index]}" == "--actor-num-gpus-per-node" ]]; then
-          args[$((index + 1))]="$SLIME_CI_RAY_GPUS"
+          args[$((index + 1))]=4
           ((index += 1))
+        elif [[ "${args[$index]}" == "--colocate" && "$SLIME_CI_RAY_GPUS" == 8 ]]; then
+          unset 'args[index]'
         elif [[ "${args[$index]}" == "--custom-config-path" ]]; then
           args[$((index + 1))]="$SLIME_CI_CUSTOM_CONFIG"
           ((index += 1))
@@ -1774,8 +1776,10 @@ PY
         fi
       done
       # Pass topology on the CLI before Megatron derives its parallel sizes.
-      # Keep rollout offload and leave room for the colocated train actor.
       args+=(--num-gpus-per-node "$SLIME_CI_RAY_GPUS" --no-offload-train)
+      if [[ "$SLIME_CI_RAY_GPUS" == 8 ]]; then
+        args+=(--rollout-num-gpus 4 --no-offload-rollout)
+      fi
       command ray "${args[@]}"
       return
     fi
@@ -1784,7 +1788,7 @@ PY
   }
   export -f ray
   if ! grep -Eq '^[[:space:]]*ray start' "${example_path}"; then
-    ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "4" \
+    ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "$SLIME_CI_RAY_GPUS" \
       --disable-usage-stats --dashboard-host=0.0.0.0 --dashboard-port=8265
   fi
   local status=0

@@ -3748,23 +3748,10 @@ PY
   printf 'MODEL_DIR=%s\n' "$MODEL_DIR" >> "$GITHUB_ENV"
   export MODEL_TORCH_DIST="${model_dir}_torch_dist"
   printf 'MODEL_TORCH_DIST=%s\n' "$MODEL_TORCH_DIST" >> "$GITHUB_ENV"
-  mkdir -p "$GITHUB_WORKSPACE/slime-assets/data"
-  python - "$GITHUB_WORKSPACE/slime-assets/data/search-r1.smoke.jsonl" <<'PY'
-import json
-import sys
-
-row = {
-    "prompt": (
-        "You must retrieve a document before answering. First output exactly "
-        "<search>capital of the fictional country Selvara</search>. "
-        "After the <information> response, put only the city name inside <answer></answer>."
-    ),
-    "reward_model": {"ground_truth": {"target": ["Lunaris"]}},
-}
-with open(sys.argv[1], "w", encoding="utf-8") as handle:
-    handle.write(json.dumps(row) + "\n")
-PY
+  local fixture_dir="${FIXTURE_DIR:-$GITHUB_WORKSPACE/workflows/projects/slime/fixtures}"
   export DATA_PATH="$GITHUB_WORKSPACE/slime-assets/data/search-r1.smoke.jsonl"
+  mkdir -p "$(dirname "$DATA_PATH")"
+  cp "$fixture_dir/ci_search_r1_1.jsonl" "$DATA_PATH"
   printf 'DATA_PATH=%s\n' "$DATA_PATH" >> "$GITHUB_ENV"
 )
 

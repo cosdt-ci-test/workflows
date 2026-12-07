@@ -1,0 +1,1 @@
+{"prompt": "You must retrieve a document before answering. First output exactly <search>capital of the fictional country Selvara</search>. After the <information> response, put only the city name inside <answer></answer>.", "reward_model": {"ground_truth": {"target": ["Lunaris"]}}}

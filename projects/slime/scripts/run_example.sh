@@ -285,13 +285,25 @@ hf_checkpoint: "${MODEL_DIR}"
 ref_load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 prompt_data: "${DATA_PATH}"
-actor_num_nodes: 1
-actor_num_gpus_per_node: 4
-rollout_num_gpus: 4
 skip_eval_before_train: true
 YAML
   cd "${SLIME_ROOT}"
   cmp "${TARGET_ROOT}/${example_path}" "${example_path}"
+
+  local eval_config="${CI_OUTPUT_DIR}/${PROFILE}-datasets.yaml"
+  python - "${example_path%/*}/multi_task.yaml" "$eval_config" <<'PY'
+import sys
+from pathlib import Path
+
+import yaml
+
+source_path, output_path = map(Path, sys.argv[1:])
+config = yaml.safe_load(source_path.read_text(encoding="utf-8"))
+config["eval"]["defaults"]["max_response_len"] = 512
+for dataset in config["eval"]["datasets"]:
+    dataset["n_samples_per_eval_prompt"] = 1
+output_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+PY
 
   set +u
   source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -301,10 +313,11 @@ YAML
   export WANDB_KEY=offline
   export WANDB_API_KEY=offline
   export WANDB_MODE=offline
-  export RAY_OVERRIDE_RESOURCES="{\"GPU\":0,\"NPU\":4}"
+  export SLIME_CI_RAY_GPUS="${SLIME_CI_EVAL_NPUS:?Multi-task evaluation setup did not report the NPU count}"
+  export RAY_OVERRIDE_RESOURCES="{\"GPU\":0,\"NPU\":${SLIME_CI_RAY_GPUS}}"
   export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
   export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
-  export SLIME_CI_RAY_GPUS="4"
+  export SLIME_CI_EVAL_CONFIG="$eval_config"
   export SLIME_CI_CUSTOM_CONFIG="${config}"
   export SLIME_CI_HF_CHECKPOINT="${SLIME_CI_HF_CHECKPOINT:-${MODEL_DIR}}"
   export SLIME_CI_REF_LOAD="${SLIME_CI_REF_LOAD:-${MODEL_TORCH_DIST:-${MODEL_DIR}}}"
@@ -349,6 +362,14 @@ YAML
       for index in "${!args[@]}"; do
         if [[ "${args[$index]}" == --address=* ]]; then
           args[$index]="--address=http://127.0.0.1:8265"
+        elif [[ "${args[$index]}" == "--eval-config" ]]; then
+          args[$((index + 1))]="$SLIME_CI_EVAL_CONFIG"
+        elif [[ "${args[$index]}" == "--actor-num-gpus-per-node" ]]; then
+          args[$((index + 1))]=4
+        elif [[ "${args[$index]}" == "--colocate" && "$SLIME_CI_RAY_GPUS" == 8 ]]; then
+          unset 'args[index]'
+        elif [[ "${args[$index]}" == "--sglang-mem-fraction-static" ]]; then
+          args[$((index + 1))]=0.30
         elif [[ "${args[$index]}" == "--hf-checkpoint" && -n "${SLIME_CI_HF_CHECKPOINT:-}" ]]; then
           args[$((index + 1))]="${SLIME_CI_HF_CHECKPOINT}"
           ((index += 1))
@@ -363,7 +384,7 @@ YAML
           ((index += 1))
         fi
       done
-      args+=("--no-offload-rollout")
+      args+=(--num-gpus-per-node "$SLIME_CI_RAY_GPUS" --rollout-num-gpus 4 --no-offload-train --no-offload-rollout)
       args+=("--custom-config-path" "$SLIME_CI_CUSTOM_CONFIG")
       command ray "${args[@]}"
       return
@@ -373,7 +394,7 @@ YAML
   }
   export -f ray
   if ! grep -Eq '^[[:space:]]*ray start' "${example_path}"; then
-    ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "4" \
+    ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "$SLIME_CI_RAY_GPUS" \
       --disable-usage-stats --dashboard-host=0.0.0.0 --dashboard-port=8265
   fi
   local status=0
@@ -390,7 +411,12 @@ from pathlib import Path
 log = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
 if not re.search(r"\bstep\s+\d+:[^\n]*['\"]train/(?:loss|grad_norm)['\"]\s*:\s*[-+]?\d", log):
     raise SystemExit("No completed training step with a numeric loss or gradient norm")
-print("Verified a completed training step with a numeric metric")
+# In Slime the rollout actor emits one metrics dictionary after all evaluations finish.
+scores = r"['\"]eval/(aime|gpqa|ifbench)['\"]\s*:\s*[-+]?\d"
+expected = {"aime", "gpqa", "ifbench"}
+if not any(set(re.findall(scores, line)) == expected for line in log.splitlines() if re.search(r"\beval \d+: \{", line)):
+    raise SystemExit("No evaluation result contains scores for AIME, GPQA and IFBench")
+print("Verified a completed training step and evaluation scores for AIME, GPQA and IFBench")
 PY
 )
 
@@ -1372,7 +1398,7 @@ rollout_batch_size: 1
 n_samples_per_prompt: 8
 global_batch_size: 8
 over_sampling_batch_size: 8
-rollout_max_response_len: 128
+rollout_max_response_len: 256
 eval_interval: null
 save: null
 save_interval: null
@@ -1384,10 +1410,6 @@ hf_checkpoint: "${MODEL_DIR}"
 ref_load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 prompt_data: "${DATA_PATH}"
-actor_num_nodes: 1
-actor_num_gpus_per_node: 4
-rollout_num_gpus: 4
-rollout_num_gpus_per_engine: 2
 YAML
   # Start the stub at submission, after the upstream launcher stops old Python processes.
   cd "${SLIME_ROOT}"
@@ -1401,10 +1423,10 @@ YAML
   export WANDB_KEY=offline
   export WANDB_API_KEY=offline
   export WANDB_MODE=offline
-  export RAY_OVERRIDE_RESOURCES="{\"GPU\":0,\"NPU\":4}"
+  export SLIME_CI_RAY_GPUS="${SLIME_CI_SEARCH_R1_NPUS:?Search-R1 setup did not report the NPU count}"
+  export RAY_OVERRIDE_RESOURCES="{\"GPU\":0,\"NPU\":${SLIME_CI_RAY_GPUS}}"
   export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
   export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
-  export SLIME_CI_RAY_GPUS="4"
   export SLIME_CI_CUSTOM_CONFIG="${config}"
   export SLIME_CI_HF_CHECKPOINT="${SLIME_CI_HF_CHECKPOINT:-${MODEL_DIR}}"
   export SLIME_CI_REF_LOAD="${SLIME_CI_REF_LOAD:-${MODEL_TORCH_DIST:-${MODEL_DIR}}}"
@@ -1449,6 +1471,12 @@ YAML
       for index in "${!args[@]}"; do
         if [[ "${args[$index]}" == --address=* ]]; then
           args[$index]="--address=http://127.0.0.1:8265"
+        elif [[ "${args[$index]}" == "--actor-num-gpus-per-node" ]]; then
+          args[$((index + 1))]=4
+        elif [[ "${args[$index]}" == "--colocate" && "$SLIME_CI_RAY_GPUS" == 8 ]]; then
+          unset 'args[index]'
+        elif [[ "${args[$index]}" == "--sglang-mem-fraction-static" ]]; then
+          args[$((index + 1))]=0.30
         elif [[ "${args[$index]}" == "--hf-checkpoint" && -n "${SLIME_CI_HF_CHECKPOINT:-}" ]]; then
           args[$((index + 1))]="${SLIME_CI_HF_CHECKPOINT}"
           ((index += 1))
@@ -1463,6 +1491,7 @@ YAML
           ((index += 1))
         fi
       done
+      args+=(--num-gpus-per-node "$SLIME_CI_RAY_GPUS" --no-offload-train --no-offload-rollout)
       args+=("--custom-config-path" "$SLIME_CI_CUSTOM_CONFIG")
       submit_search_r1 "${args[@]}"
       return
@@ -1479,16 +1508,35 @@ import json
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/healthz":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        self.rfile.read(length)
-        payload = {"result": [[{"contents": "\"Smoke\"\nStub retrieval passage"}]]}
-        body = json.dumps(payload).encode()
+        if self.path != "/retrieve":
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            queries = json.loads(self.rfile.read(length))["queries"]
+            if not isinstance(queries, list) or not queries or not all(
+                isinstance(query, str) and query.strip() for query in queries
+            ):
+                raise ValueError("expected non-empty queries")
+        except (ValueError, TypeError, KeyError):
+            self.send_error(400)
+            return
+        passage = {"contents": "\"Selvara\"\nThe capital of Selvara is Lunaris."}
+        body = json.dumps({"result": [[passage] for _ in queries]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+        print("Search-R1 served a rollout retrieval request", flush=True)
 
     def log_message(self, format, *args):
         pass
@@ -1499,13 +1547,13 @@ PY
     python3 "${server_path}" &
     local server_pid=$!
     trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-    timeout 10s bash -c 'until curl -fsS -X POST http://127.0.0.1:8000/retrieve -d "{}" >/dev/null 2>&1; do sleep 1; done' || return
+    timeout 10s bash -c 'until curl -fsS http://127.0.0.1:8000/healthz >/dev/null 2>&1; do sleep 1; done' || return
     kill -0 "$server_pid" || return
     command ray "$@"
   )
   export -f ray submit_search_r1
   if ! grep -Eq '^[[:space:]]*ray start' "${example_path}"; then
-    ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "4" \
+    ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "$SLIME_CI_RAY_GPUS" \
       --disable-usage-stats --dashboard-host=0.0.0.0 --dashboard-port=8265
   fi
   local status=0
@@ -1522,7 +1570,9 @@ from pathlib import Path
 log = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
 if not re.search(r"\bstep\s+\d+:[^\n]*['\"]train/(?:loss|grad_norm)['\"]\s*:\s*[-+]?\d", log):
     raise SystemExit("No completed training step with a numeric loss or gradient norm")
-print("Verified a completed training step with a numeric metric")
+if not re.search(r"^Search-R1 served a rollout retrieval request\r?$", log, re.MULTILINE):
+    raise SystemExit("The Search-R1 rollout did not call the local retrieval fixture")
+print("Verified a completed training step and a Search-R1 retrieval request")
 PY
 )
 

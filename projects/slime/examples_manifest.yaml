@@ -68,9 +68,17 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     timeout_minutes: 60
-  # 单轮 ReTool RL：A2 八卡分开训练和推理，A3 四卡共用。
-  - path: examples/retool/retool_qwen3_4b_rl.sh
-    profile: retool_qwen3_4b_rl
+  # 每套数据评测一条样本：AIME、GPQA、IFBench。
+  - path: examples/eval_multi_task/multi_task.sh
+    profile: eval_multi_task
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    timeout_minutes: 60
+  # 一轮训练，验收时检查对本地模拟检索服务的实际请求。
+  - path: examples/search-r1/run_qwen2.5_3B.sh
+    profile: search_r1_qwen25_3b
     runner: linux-aarch64-a2-8
     image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
     a3_runner: linux-aarch64-a3-800i-4
@@ -78,12 +86,12 @@ supported:
     timeout_minutes: 60
 
 unsupported:
+  # A3 通过 hf-mirror.com 下载 ReTool RL 所需的 SFT 权重超时。
+  - examples/retool/retool_qwen3_4b_rl.sh
   # 待复测 Qwen3.5 的 BF16 GDN 内核路径。
   - examples/fully_async/run-qwen3.5-9B-fully_async.sh
   # 待验证 FP8 训练的昇腾算子和运行时依赖。
   - scripts/low_precision/run-qwen3-4b-fp8.sh
-  # 待复测多数据集评测流程。
-  - examples/eval_multi_task/multi_task.sh
   # 待验证 8 卡 VLM 训练及其 GDN 内核路径。
   - examples/geo3k_vlm/run_geo3k_qwen35.sh
   # 待验证 VLM 多轮交互和 GDN 内核路径。
@@ -94,8 +102,6 @@ unsupported:
   - examples/on_policy_distillation/run-qwen3-8B-opd-megatron.sh
   # 待验证 8 卡独立教师服务与蒸馏。
   - examples/on_policy_distillation/run-qwen3-8B-opd.sh
-  # 待复测本地检索服务与训练的联动。
-  - examples/search-r1/run_qwen2.5_3B.sh
   # 待验证 Strands Agent 的工具调用与训练。
   - examples/strands_sglang/strands_qwen3_8b.sh
   # 上游配置需 32 节点，超出当前单节点 CI 资源。

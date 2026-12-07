@@ -2882,7 +2882,6 @@ setup_retool_qwen3_4b_rl() (
   mkdir -p "$HF_HOME" "$PIP_CACHE_DIR" "$MODELSCOPE_CACHE"
   printf 'Slime download caches: HF_HOME=%s PIP_CACHE_DIR=%s MODELSCOPE_CACHE=%s\n' \
     "$HF_HOME" "$PIP_CACHE_DIR" "$MODELSCOPE_CACHE"
-  local min_npus=4
   local deps_root=/workspace
   local ascend_root="$deps_root/slime-ascend"
   local slime_root="$ascend_root/slime"
@@ -3003,6 +3002,23 @@ PY
   export HCCL_HOST_SOCKET_PORT_RANGE=60000-60050
   export HCCL_NPU_SOCKET_PORT_RANGE=61000-61050
 
+  local device_name expected_npus npu_count
+  device_name=$(python -c 'import torch_npu; print(torch_npu.npu.get_device_name(0))')
+  case "${device_name,,}" in
+    *910b*)
+      expected_npus=8
+      export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}"
+      ;;
+    *910_9362*|*910_9391*|*910c*)
+      expected_npus=4
+      export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3
+      ;;
+    *)
+      printf 'Unsupported Ascend device for ReTool RL: %s\n' "$device_name" >&2
+      return 1
+      ;;
+  esac
+
   npu_count=$(python - <<'PY'
 import torch
 import torch_npu
@@ -3010,20 +3026,22 @@ import torch_npu
 print(torch.npu.device_count())
 PY
   )
-  if (( npu_count < min_npus )); then
-    printf 'Expected at least %d visible Ascend NPUs, found %d\n' "$min_npus" "$npu_count" >&2
+  if (( npu_count != expected_npus )); then
+    printf 'Expected %d visible Ascend NPUs for %s, found %d\n' "$expected_npus" "$device_name" "$npu_count" >&2
     return 1
   fi
   printf 'Visible Ascend NPUs: %d\n' "$npu_count"
+  printf 'ASCEND_RT_VISIBLE_DEVICES=%s\n' "$ASCEND_RT_VISIBLE_DEVICES" >> "$GITHUB_ENV"
+  printf 'SLIME_CI_RETOOL_RL_NPUS=%s\n' "$npu_count" >> "$GITHUB_ENV"
 
   export SLIME_ROOT="$slime_root"
   printf 'SLIME_ROOT=%s\n' "$SLIME_ROOT" >> "$GITHUB_ENV"
   printf 'HCCL_HOST_SOCKET_PORT_RANGE=%s\n' "$HCCL_HOST_SOCKET_PORT_RANGE" >> "$GITHUB_ENV"
   printf 'HCCL_NPU_SOCKET_PORT_RANGE=%s\n' "$HCCL_NPU_SOCKET_PORT_RANGE" >> "$GITHUB_ENV"
   python -m pip install -q -r "$SLIME_ROOT/examples/retool/requirements.txt"
-  local model_repo=Qwen/Qwen3-4B-Instruct-2507
+  local model_repo=font-info/qwen3-4b-sft-SGLang-RL
   local model_config=scripts/models/qwen3-4B.sh
-  local model_dir="$GITHUB_WORKSPACE/slime-assets/models/Qwen3-4B-Instruct-2507"
+  local model_dir="$GITHUB_WORKSPACE/slime-assets/models/qwen3-4b-sft-SGLang-RL"
 
   mkdir -p "$GITHUB_WORKSPACE/slime-assets/models"
   bash -n "$TARGET_ROOT/$model_config"
@@ -3082,7 +3100,7 @@ PY
   cd "$SLIME_ROOT"
   unset MODEL_ARGS
   # shellcheck source=/dev/null
-  source "$SLIME_ROOT/$model_config"
+  MODEL_ARGS_ROTARY_BASE=5000000 source "$SLIME_ROOT/$model_config"
   torchrun --standalone --nproc-per-node 1 tools/convert_hf_to_torch_dist.py \
     "${MODEL_ARGS[@]}" --hf-checkpoint "$model_dir" --save "${model_dir}_torch_dist"
   test -s "${model_dir}_torch_dist/latest_checkpointed_iteration.txt"

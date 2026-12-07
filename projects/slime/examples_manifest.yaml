@@ -68,6 +68,14 @@ supported:
     a3_runner: linux-aarch64-a3-800i-4
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     timeout_minutes: 60
+  # 单轮 ReTool RL：A2 八卡分开训练和推理，A3 四卡共用。
+  - path: examples/retool/retool_qwen3_4b_rl.sh
+    profile: retool_qwen3_4b_rl
+    runner: linux-aarch64-a2-8
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-4
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    timeout_minutes: 60
 
 unsupported:
   # 待复测 Qwen3.5 的 BF16 GDN 内核路径。
@@ -86,8 +94,6 @@ unsupported:
   - examples/on_policy_distillation/run-qwen3-8B-opd-megatron.sh
   # 待验证 8 卡独立教师服务与蒸馏。
   - examples/on_policy_distillation/run-qwen3-8B-opd.sh
-  # 待 ReTool SFT 通过后验证带工具调用的 RL。
-  - examples/retool/retool_qwen3_4b_rl.sh
   # 待复测本地检索服务与训练的联动。
   - examples/search-r1/run_qwen2.5_3B.sh
   # 待验证 Strands Agent 的工具调用与训练。

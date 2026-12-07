@@ -1121,10 +1121,6 @@ hf_checkpoint: "${MODEL_DIR}"
 ref_load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 prompt_data: "${DATA_PATH}"
-actor_num_nodes: 1
-actor_num_gpus_per_node: 4
-rollout_num_gpus: 4
-rollout_num_gpus_per_engine: 2
 YAML
   cd "${SLIME_ROOT}"
   cmp "${TARGET_ROOT}/${example_path}" "${example_path}"
@@ -1137,10 +1133,10 @@ YAML
   export WANDB_KEY=offline
   export WANDB_API_KEY=offline
   export WANDB_MODE=offline
-  export RAY_OVERRIDE_RESOURCES="{\"GPU\":0,\"NPU\":4}"
+  export SLIME_CI_RAY_GPUS="${SLIME_CI_RETOOL_RL_NPUS:?ReTool RL setup did not report the NPU count}"
+  export RAY_OVERRIDE_RESOURCES="{\"GPU\":0,\"NPU\":${SLIME_CI_RAY_GPUS}}"
   export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
   export RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO=0
-  export SLIME_CI_RAY_GPUS="4"
   export SLIME_CI_CUSTOM_CONFIG="${config}"
   export SLIME_CI_HF_CHECKPOINT="${SLIME_CI_HF_CHECKPOINT:-${MODEL_DIR}}"
   export SLIME_CI_REF_LOAD="${SLIME_CI_REF_LOAD:-${MODEL_TORCH_DIST:-${MODEL_DIR}}}"
@@ -1185,6 +1181,11 @@ YAML
       for index in "${!args[@]}"; do
         if [[ "${args[$index]}" == --address=* ]]; then
           args[$index]="--address=http://127.0.0.1:8265"
+        elif [[ "${args[$index]}" == "--colocate" && "$SLIME_CI_RAY_GPUS" == 8 ]]; then
+          unset 'args[index]'
+        elif [[ "${args[$index]}" == "--sglang-mem-fraction-static" ]]; then
+          args[$((index + 1))]=0.30
+          ((index += 1))
         elif [[ "${args[$index]}" == "--hf-checkpoint" && -n "${SLIME_CI_HF_CHECKPOINT:-}" ]]; then
           args[$((index + 1))]="${SLIME_CI_HF_CHECKPOINT}"
           ((index += 1))
@@ -1199,7 +1200,11 @@ YAML
           ((index += 1))
         fi
       done
-      args+=("--no-offload-rollout")
+      # Keep the upstream four training ranks and split rollout onto separate cards on A2.
+      args+=(--num-gpus-per-node "$SLIME_CI_RAY_GPUS" --no-offload-train)
+      if [[ "$SLIME_CI_RAY_GPUS" == 8 ]]; then
+        args+=(--rollout-num-gpus 4 --no-offload-rollout)
+      fi
       args+=("--custom-config-path" "$SLIME_CI_CUSTOM_CONFIG")
       command ray "${args[@]}"
       return
@@ -1209,7 +1214,7 @@ YAML
   }
   export -f ray
   if ! grep -Eq '^[[:space:]]*ray start' "${example_path}"; then
-    ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "4" \
+    ray start --head --node-ip-address "${MASTER_ADDR}" --num-gpus "$SLIME_CI_RAY_GPUS" \
       --disable-usage-stats --dashboard-host=0.0.0.0 --dashboard-port=8265
   fi
   local status=0

@@ -3759,7 +3759,7 @@ row = {
         "<search>capital of the fictional country Selvara</search>. "
         "After the <information> response, put only the city name inside <answer></answer>."
     ),
-    "reward_model": {"ground_truth": "Lunaris"},
+    "reward_model": {"ground_truth": {"target": ["Lunaris"]}},
 }
 with open(sys.argv[1], "w", encoding="utf-8") as handle:
     handle.write(json.dumps(row) + "\n")

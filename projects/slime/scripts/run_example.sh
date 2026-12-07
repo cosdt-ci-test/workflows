@@ -285,6 +285,7 @@ hf_checkpoint: "${MODEL_DIR}"
 ref_load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 prompt_data: "${DATA_PATH}"
+start_rollout_id: 0
 skip_eval_before_train: true
 YAML
   cd "${SLIME_ROOT}"

@@ -1659,6 +1659,7 @@ run_qwen3_4b_mis() (
   export RAY_AUTH_MODE=token
   command ray get-auth-token --generate >/dev/null
   local config="${CI_OUTPUT_DIR}/${PROFILE}-smoke.yaml"
+  local upstream_config="${TARGET_ROOT}/${example_path%/*}/mis.yaml"
   cat > "$config" <<YAML
 num_rollout: 1
 num_steps_per_rollout: 1
@@ -1678,10 +1679,18 @@ hf_checkpoint: "${MODEL_DIR}"
 ref_load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 load: "${MODEL_TORCH_DIST:-${MODEL_DIR}}"
 prompt_data: "${DATA_PATH}"
-actor_num_nodes: 1
-actor_num_gpus_per_node: 4
-rollout_num_gpus: 4
 YAML
+  python - "$upstream_config" "$config" <<'PY'
+import sys
+from pathlib import Path
+
+import yaml
+
+upstream_path, config_path = map(Path, sys.argv[1:])
+config = yaml.safe_load(upstream_path.read_text())
+config.update(yaml.safe_load(config_path.read_text()))
+config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+PY
   cd "${SLIME_ROOT}"
   cmp "${TARGET_ROOT}/${example_path}" "${example_path}"
 
@@ -1741,6 +1750,15 @@ YAML
       for index in "${!args[@]}"; do
         if [[ "${args[$index]}" == --address=* ]]; then
           args[$index]="--address=http://127.0.0.1:8265"
+        elif [[ "${args[$index]}" == "--actor-num-gpus-per-node" ]]; then
+          args[$((index + 1))]="$SLIME_CI_RAY_GPUS"
+          ((index += 1))
+        elif [[ "${args[$index]}" == "--custom-config-path" ]]; then
+          args[$((index + 1))]="$SLIME_CI_CUSTOM_CONFIG"
+          ((index += 1))
+        elif [[ "${args[$index]}" == "--sglang-mem-fraction-static" ]]; then
+          args[$((index + 1))]=0.30
+          ((index += 1))
         elif [[ "${args[$index]}" == "--hf-checkpoint" && -n "${SLIME_CI_HF_CHECKPOINT:-}" ]]; then
           args[$((index + 1))]="${SLIME_CI_HF_CHECKPOINT}"
           ((index += 1))
@@ -1755,7 +1773,9 @@ YAML
           ((index += 1))
         fi
       done
-      args+=("--custom-config-path" "$SLIME_CI_CUSTOM_CONFIG")
+      # Pass topology on the CLI before Megatron derives its parallel sizes.
+      # Keep rollout offload and leave room for the colocated train actor.
+      args+=(--num-gpus-per-node "$SLIME_CI_RAY_GPUS" --no-offload-train)
       command ray "${args[@]}"
       return
     fi

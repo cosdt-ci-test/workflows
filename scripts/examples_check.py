@@ -486,7 +486,7 @@ def check_project(project: str, info: dict, manifest_path: Path,
     result['unmatched_paths'] = outcome['unmatched']
     if outcome['missing']:
         result['status'] = 'failed'
-        result['detail'] = f"missing {len(outcome['missing'])} upstream examples"
+        result['detail'] = f"missing {len(outcome['missing'])} examples"
     else:
         result['status'] = 'success'
     return result

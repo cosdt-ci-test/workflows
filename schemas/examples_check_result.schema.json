@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/cosdt-ci-test/workflows/schemas/examples_check_result.schema.json",
   "title": "Examples check result",
-  "description": "Daily reconciliation of upstream example trees against examples_manifest.yaml (design: docs/examples-check-design.md). One aggregate result.json per run; per-project status is success / failed / error / skipped.",
+  "description": "Daily reconciliation of upstream example trees against examples_manifest.yaml (design: docs/examples-check-design.md). One aggregate result.json per run; per-project status is success / failed / error.",
   "type": "object",
   "required": [
     "schema_version",
@@ -32,12 +32,11 @@
     },
     "summary": {
       "type": "object",
-      "required": ["success", "failed", "error", "skipped"],
+      "required": ["success", "failed", "error"],
       "properties": {
         "success": { "type": "integer", "minimum": 0 },
         "failed": { "type": "integer", "minimum": 0 },
-        "error": { "type": "integer", "minimum": 0 },
-        "skipped": { "type": "integer", "minimum": 0 }
+        "error": { "type": "integer", "minimum": 0 }
       },
       "additionalProperties": false
     },
@@ -65,7 +64,7 @@
           },
           "status": {
             "type": "string",
-            "enum": ["success", "failed", "error", "skipped"]
+            "enum": ["success", "failed", "error"]
           },
           "scan_repo": {
             "type": "string",
@@ -74,12 +73,12 @@
           },
           "target_ref": {
             "type": "string",
-            "description": "Reconciliation ref: latest release tag, or the fallback branch name. Empty for skipped (no fetch)."
+            "description": "Reconciliation ref: latest release tag, or the fallback branch name. Empty when no fetch ran (error before fetch)."
           },
           "ref_source": {
             "type": "string",
             "enum": ["release", "default-branch"],
-            "description": "How target_ref was resolved. Absent for skipped."
+            "description": "How target_ref was resolved. Absent when no fetch ran."
           },
           "tree_sha": {
             "type": "string",
@@ -117,7 +116,7 @@
           },
           "detail": {
             "type": "string",
-            "description": "Error reason (config, fetch-failed, scan-root-missing, or scan-path-missing) or skipped reason. Empty otherwise."
+            "description": "Error reason (config, fetch-failed, scan-root-missing, or scan-path-missing). Empty otherwise."
           }
         }
       }

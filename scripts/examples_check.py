@@ -163,24 +163,26 @@ def _normalize_roots(value) -> tuple[str, ...]:
     return tuple(dict.fromkeys(roots))
 
 
-def build_scan_config(scan: dict) -> dict | None:
-    """Translate the scan section. None means the project is skipped."""
+def build_scan_config(scan: dict) -> dict:
+    """Translate the scan section; raises ConfigError when invalid or empty."""
     if not isinstance(scan, dict):
-        return None
+        raise ConfigError('scan must be a mapping')
     has_root = 'root' in scan
     has_paths = 'paths' in scan
     if not has_root and not has_paths:
-        return None
+        raise ConfigError('no scan section, no tree scan declared')
     unit = scan.get('unit') or 'files'
     if unit in LEGACY_DIRECTORY_UNITS:
-        return None
+        raise ConfigError(
+            f'scan.unit={unit} retired. Use scan.include_extensions.')
     if unit != 'files':
-        raise ConfigError('scan.unit only supports files. Use scan.include_extensions.')
+        raise ConfigError(
+            'scan.unit only supports files. Use scan.include_extensions.')
     paths = _validate_paths(scan.get('paths', []))
     exclude = _validate_exclude(scan.get('exclude'))
     if not has_root:
         if not paths:
-            return None
+            raise ConfigError('scan.paths empty, no scan target declared')
         return {
             'roots': (),
             'include_extensions': (),
@@ -235,15 +237,18 @@ def load_manifest(path: Path) -> dict:
         raise ConfigError(f"duplicate entry in unsupported: {', '.join(unsup_dups)}")
     recorded.extend(unsupported)
     unique_recorded = list(dict.fromkeys(recorded))
-    scan = data.get('scan')
-    scan = scan if isinstance(scan, dict) else {}
+    raw_scan = data.get('scan')
+    if raw_scan is None:
+        scan = {}
+    elif isinstance(raw_scan, dict):
+        scan = raw_scan
+    else:
+        raise ConfigError('scan must be a mapping')
     config = build_scan_config(scan)
-    exclude_list = config['exclude'] if config is not None else _validate_exclude(scan.get('exclude'))
-    paths_list = config['paths'] if config is not None else []
     sup_norms = {_norm_entry(p) for p in sup_upstream_paths}
     unsup_norms = {_norm_entry(u) for u in unsupported}
-    excl_norms = {_norm_entry(e) for e in exclude_list}
-    paths_norms = {_norm_entry(p) for p in paths_list}
+    excl_norms = {_norm_entry(e) for e in config['exclude']}
+    paths_norms = {_norm_entry(p) for p in config['paths']}
     for label, overlap in (
         ('supported and unsupported', sorted(sup_norms & unsup_norms)),
         ('supported and scan.exclude', sorted(sup_norms & excl_norms)),
@@ -252,18 +257,8 @@ def load_manifest(path: Path) -> dict:
     ):
         if overlap:
             raise ConfigError(f"duplicate entry across {label}: {', '.join(overlap)}")
-    skip_detail = ''
-    if config is None:
-        unit = scan.get('unit')
-        if unit in LEGACY_DIRECTORY_UNITS:
-            skip_detail = f"scan.unit={unit} retired. Use scan.include_extensions."
-        elif 'paths' in scan:
-            skip_detail = 'scan.paths empty, no scan target declared'
-        else:
-            skip_detail = 'no scan section, no tree scan declared'
     return {
         'scan_config': config,
-        'skip_detail': skip_detail,
         'recorded': unique_recorded,
         'supported_count': unique_supported_count,
         'unsupported_count': len(unsupported),
@@ -466,10 +461,6 @@ def check_project(project: str, info: dict, manifest_path: Path,
     result['supported_count'] = manifest['supported_count']
     result['unsupported_count'] = manifest['unsupported_count']
     cfg = manifest['scan_config']
-    if cfg is None:
-        result['status'] = 'skipped'
-        result['detail'] = manifest['skip_detail']
-        return result
     try:
         fetched = fetcher(result['scan_repo'], info['default_branch'])
     except FetchError as exc:
@@ -511,8 +502,7 @@ def render_summary(result: dict) -> str:
         (f"total {len(result['projects'])}: "
          f"success {result['summary']['success']}, "
          f"failed {result['summary']['failed']}, "
-         f"error {result['summary']['error']}, "
-         f"skipped {result['summary']['skipped']}"),
+         f"error {result['summary']['error']}"),
         '',
         '| project | status | scan_repo@ref | scanned | recorded | supported | unsupported | missing | unmatched | detail |',
         '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
@@ -553,8 +543,6 @@ def emit_annotations(result: dict) -> None:
                   f' upstream unit(s): {preview}{suffix}')
         elif entry['status'] == 'error':
             print(f"::error::{entry['project']} {entry['detail']}")
-        elif entry['status'] == 'skipped':
-            print(f"::notice::{entry['project']} skipped: {entry['detail']}")
 
 
 def write_step_summary(text: str) -> None:
@@ -581,7 +569,7 @@ def git_ref() -> str:
 
 def build_result(trigger: str, projects: list[dict]) -> dict:
     summary = {status: sum(1 for e in projects if e['status'] == status)
-               for status in ('success', 'failed', 'error', 'skipped')}
+               for status in ('success', 'failed', 'error')}
     return {
         'schema_version': 1,
         'trigger': trigger,

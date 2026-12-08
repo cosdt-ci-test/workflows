@@ -51,7 +51,7 @@ examples 看护的现役实现是共享引擎 `examples-template.yml` + `scripts
 | **路径骨架（path skeleton）** | 把 Trees API 返回的 blob 路径在本地物化成「空文件 + 目录」的骨架树，供扫描重放（§2.3）在其上执行。 |
 | **目录简写（directory shorthand）** | 记录条目或 `scan.exclude` 条目是目录（或带尾斜杠）时，视为覆盖其下全部扫描单位。 |
 | **覆盖（covered）** | 路径 p 被某条路径规则覆盖：p 等于某条目，或以某条目为目录前缀（`p == norm or p.startswith(norm + '/')`）。 |
-| **状态** | 每项目一个：`success` / `failed` / `error` / `skipped`（§2.5）。 |
+| **状态** | 每项目一个：`success` / `failed` / `error`（§2.5）。 |
 
 ### 2.2 总体数据流
 
@@ -126,19 +126,18 @@ def covered(p, entries):
 - **差集方向**：`missing = [p for p in scanned if not covered(p, recorded)]` 是唯一的判红条件（在 `scanned` 中但未出现在 `supported`/`unsupported` 中）；`unmatched = [r for r in recorded if not matches(r, scanned)]`（在 `supported`/`unsupported` 中但未出现在 `scanned` 中，例如非扫描后缀目录、跨目录或上游已删改条目）只进结果与日志，不判红。`scan.exclude` 已在构建 `scanned` 时于集合层面扣除，不参与 `unmatched` 统计。
 - **目录简写的取舍**：记录条目 `examples/config` 会覆盖上游后续在该目录下新增的文件（roll 正是此意图：共享片段目录整体不登记）。代价是「目录下新文件不再被缺登检查发现」，这是清单作者用目录简写时显式选择的责任边界，可接受。
 - **scan root 消失**（上游删/改名了 scan.root）：扫描重放报错 → 该项目 `error`，detail 注明 `scan-root-missing`。上游可达但结构巨变，需要人看，判红合理。
-- **未声明扫描目标 → `skipped`（绿，`::notice`）**：仅当 `scan` 段既未声明 `root` 也未声明非空 `paths`（例如 `flash-linear-attention`：上游 `examples/` 仅 1 个 `training.md`，仅看护 `source: project` 自有用例），或仍使用已退役的 `scan.unit: directories/mixed`（例如 `llama.cpp`）时，装载清单即判定跳过采集。与 `scan-root-missing` / `scan-path-missing` 的分界：**声明了要扫的树或显式 `scan.paths` 却找不到 = 期待落空要红；未声明扫描目标 = 不适用跳过**。声明了 `root` 却缺 `include_extensions` → `error`（`config`）。
-- **只声明 `scan.paths`（如 `ray`）**：`ray` 上游 example 分散在各子目录，清单通过 `scan.paths` 点名 2 个上游 NPU 测试文件；现在会正常采集上游树、校验 `scan.paths` 存在性、并去重计入 `scanned`（同时保留 14 条 `source: project` 自建用例在 `supported_count` 中）。
-- **fla 类「纯 project 条目」项目**：无 `scan` 段 → `skipped`（见上条）。若将来要覆盖上游 example，补声明 `scan` 段即可纳入对账。
+- **未声明有效扫描目标 → `error`（`config`）**：当 `scan` 段缺失、既未声明 `root` 也未声明非空 `paths`（例如 `flash-linear-attention`），或仍使用已退役的 `scan.unit: directories/mixed`（例如 `llama.cpp`）时，原 `skipped` 状态现统一收敛为 `error`（`config: ...`），不再跳过判绿。声明了 `root` 却缺 `include_extensions` 同样判 `error`（`config`）。
+- **只声明 `scan.paths`（如 `ray`）**：`ray` 上游 example 分散在各子目录，清单通过 `scan.paths` 点名 2 个上游 NPU 测试文件；会正常采集上游树、校验 `scan.paths` 存在性、并去重计入 `scanned`（同时保留 14 条 `source: project` 自建用例在 `supported_count` 中）。
+- **fla 类「纯 project 条目」项目**：若无有效 `scan` 段则直接判 `error`（`config`）；若要正常对账，需按其实际策略补充 `scan` 配置。
 
-### 2.5 核心问题三：结果状态模型（完成 / 未完成 / 不适用）
+### 2.5 核心问题三：结果状态模型（三态：完成 / 未完成）
 
-每个项目的对账结果按「对账是否完成」分派：**完成了看有没有缺登（success / failed），没完成就是 error，本来就不适用则是 skipped**。error 不细分状态，细分原因（config / fetch-failed / scan-root-missing / scan-path-missing）进 `detail` 字段保留可观测性；skipped 专门标记**未声明有效扫描目标**的情形（既无 `scan.root` 也无非空 `scan.paths`，或仍声明已退役的 `directories`/`mixed` 单位）。
+每个项目的对账结果按「对账是否完成」收敛为三态：**完成了且有 `missing` 为 `failed`，完成且其余情况（`missing = ∅`，含 `unmatched > 0`）一律为 `success`，未完成或配置不可用（含原 `skipped`）统一收敛为 `error`**。`error` 不再拆分次级状态，细分原因（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）记入 `detail` 字段保留可观测性。
 
 ```mermaid
 stateDiagram-v2
     [*] --> Loading : 每项目
-    Loading --> Skipped : 未声明扫描目标<br/>（无 root 且无非空 paths / 已退役 unit）
-    Loading --> Error : 清单/thin workflow 不可用（config）
+    Loading --> Error : 清单/thin workflow 不可用或未声明有效 scan 目标（config）
     Loading --> Fetching
     Fetching --> Error : 2 次尝试均失败（fetch-failed）
     Fetching --> Skeleton : 成功（或截断后 clone 兜底成功）
@@ -151,14 +150,13 @@ stateDiagram-v2
 
 | 状态 | 含义 | job | 注解 |
 | --- | --- | --- | --- |
-| `success` | 对账完成，上游集 ⊆ 记录集（匹配；unmatched 仅提示） | 绿 | — |
-| `failed` | 对账完成，清单缺登（missing ≠ ∅）——本检查要抓的主结果 | **红** | `::error`，列出 missing（截断到前 20 条） |
-| `error` | 对账未完成：config（清单 / thin workflow / 凭据）/ fetch-failed（采集重试后仍败）/ scan-root-missing / scan-path-missing，细分原因进 detail | **红** | `::error` + detail |
-| `skipped` | 未声明有效扫描目标（无 `root` 且无非空 `scan.paths`，或使用已退役的 `directories`/`mixed`） | 绿 | `::notice` |
+| `success` | 对账完成，无 `missing`（含 `unmatched > 0` 等其余情况） | 绿 | — |
+| `failed` | 对账完成，存在 `missing`（`missing ≠ ∅`）——仅当有 `missing` 时才判 `failed` | **红** | `::error`，列出 missing（截断到前 20 条） |
+| `error` | 对账未完成（含原 `skipped` 收敛项）：`config`（含缺 `scan`/空 `scan.paths`/已退役 `unit`）/ `fetch-failed` / `scan-root-missing` / `scan-path-missing`，细分原因进 `detail` | **红** | `::error` + detail |
 
-**job 结论 = 引擎退出码**：任一 `failed` 或 `error` → exit 1（workflow 红）；全部 `success` / `skipped` → exit 0。全局致命错误（一个可解析的 thin workflow 都没有、CLI 用法错）→ exit 2。
+**job 结论 = 引擎退出码**：任一 `failed` 或 `error` → exit 1（workflow 红）；全部 `success` → exit 0。全局致命错误（一个可解析的 thin workflow 都没有、CLI 用法错）→ exit 2。
 
-> 取舍说明：error 内部不再区分上游侧/本仓侧（曾沿用 upstream-doc-monitor「上游侧失败不判红」的哲学），fetch-failed 也计入红——重试一次兜底后仍持续失败本就值得人看；换来的是消费方（看板/告警）只需理解四个词。
+> 取舍说明：`error` 与原 `skipped` 统一收敛为 `error`，`failed` 仅由 `missing ≠ ∅` 触发、其余已完成对账一律为 `success`，消费方（看板/告警）只需理解三个词（`success` / `failed` / `error`）。
 
 ### 2.6 路径格式的有限支持与规范化
 
@@ -172,7 +170,7 @@ stateDiagram-v2
 | 4 | 目录简写条目（尾斜杠） | opencv `samples/cpp/snippets/` | `rstrip('/')` 后走前缀规则 | 无 |
 | 5 | 通配符条目 | opencv `**/__pycache__` | 不支持——按字面处理，永不命中（落 stale 提示，不判红） | **改写为完整路径（目录或文件）或删除** |
 | 6 | `source: project` 条目 | ray 14、opencv 3、fla 1 | 剔除出记录集 | 无 |
-| 7 | 未声明树扫描：scan 段缺失或只有 `scan.paths` | ray（上游 example 分散无单一树，选择不覆盖）、flash-linear-attention（上游无用例） | `skipped`（绿，装载清单时即判定，跳过采集） | 无 |
+| 7 | 未声明树扫描：scan 段缺失或只有 `scan.paths` | ray（仅配 `scan.paths`）、flash-linear-attention（无 `scan` 段） | 仅配非空 `scan.paths` 正常对账；完全无 `scan` 目标判 `error`（`config`） | 无 |
 | 8 | `scan.exclude` 声明 | areal、diffusers | **本设计落地消费**（§2.6.2，与 supported/unsupported 同级掩盖，字面路径语义） | **areal 12 条、diffusers 8 条含通配符的 exclude 条目改写为完整路径**（`dir/**` 去后缀即目录；`**/xxx` 逐文件列出或按目录排除）——不改则这些条目全部落 stale，且它们原本想掩盖的 helper/测试文件成为 missing（failed，自然的强制力） |
 | 9 | `root: ''`（仓根）与多目录 `root` | deepspeed、torch.vision | **显式空串 / `.` = 仓根**；`scan.root` 同时兼容单路径字符串与非空路径列表（如 `[gallery, references]`），内部归一化去重后合并扫描 | 无 |
 | 10 | 分离模式 examples_repo | deepspeed | 从 deepspeed-examples.yml 的 `with.examples_repo` 读（运行 yaml 里已声明） | 无 |
@@ -197,7 +195,7 @@ examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 
 
 `scan.root` 支持填单个目录字符串，或非空目录路径列表（例如 `[gallery, references]`；`''` 或 `'.'` 表示仓库根目录，尾部 `/` 与重复项自动归一化去重）。列表中任一目录在上游不存在时，结果为 `error`，`detail` 以 `scan-root-missing` 开头。
 
-`scan.paths` 用于指定相对上游仓库根目录的显式文件路径，可与 `scan.root` 配合使用，也可在未声明 `scan.root` 时单独使用（例如 `ray`）。脚本会对 `scan.paths` 去重、校验路径在上游是否存在（不存在或指向目录时结果为 `error`，`detail` 以 `scan-path-missing` 开头），再与 `scan.root` 扫描结果合并去重并集合扣除 `scan.exclude` 后计入 `scanned`，随后与 `supported`、`unsupported` 对账。只有当 `scan` 段既无 `root` 也无非空 `paths` 时才判为 `skipped`。
+`scan.paths` 用于指定相对上游仓库根目录的显式文件路径，可与 `scan.root` 配合使用，也可在未声明 `scan.root` 时单独使用（例如 `ray`）。脚本会对 `scan.paths` 去重、校验路径在上游是否存在（不存在或指向目录时结果为 `error`，`detail` 以 `scan-path-missing` 开头），再与 `scan.root` 扫描结果合并去重并集合扣除 `scan.exclude` 后计入 `scanned`，随后与 `supported`、`unsupported` 对账。当 `scan` 段既无 `root` 也无非空 `paths` 时直接判为 `error`（`config`）。
 
 ### 2.7 与既有模块的关系
 
@@ -218,7 +216,7 @@ examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 
   "trigger": "schedule",
   "run_at": "2026-09-30T01:20:03Z",
   "workflows_ref": "c50a11d9…",
-  "summary": { "success": 8, "failed": 10, "error": 1, "skipped": 1 },
+  "summary": { "success": 8, "failed": 10, "error": 2 },
   "projects": [
     {
        "project": "torchtune",
@@ -259,12 +257,12 @@ examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 
 
 | 字段 | 说明 |
 | --- | --- |
-| `status` | 枚举 `success / failed / error / skipped`（§2.5 表） |
-| `scan_repo` / `target_ref` / `ref_source` / `tree_sha` | 实际扫描的仓库、对账 ref（release tag 或分支名）、ref 解析路径（`release` / `default-branch`）、树 SHA（可追溯性）；skipped 时对账 ref 三项为空（未采集） |
+| `status` | 枚举 `success / failed / error`（§2.5 表） |
+| `scan_repo` / `target_ref` / `ref_source` / `tree_sha` | 实际扫描的仓库、对账 ref（release tag 或分支名）、ref 解析路径（`release` / `default-branch`）、树 SHA（可追溯性）；未采集时对账 ref 三项为空 |
 | `scanned_count` / `recorded_count` / `supported_count` / `unsupported_count` | 去重后的扫描文件数（已集合扣除 `exclude`）、清单去重上游路径数、清单 `supported` 去重条目数、清单 `unsupported` 去重条目数 |
 | `missing_paths` | 在 `scanned` 中但未出现在 `supported`/`unsupported` 中的路径（判红依据，全量列出） |
 | `unmatched_paths` | 在 `supported`（上游条目）/`unsupported` 中但未在 `scanned` 中匹配到文件的条目（提示，不判红） |
-| `detail` | error 的细分原因（config / fetch-failed / scan-root-missing / scan-path-missing）或 skipped 的原因，含具体信息 |
+| `detail` | error 的细分原因（config / fetch-failed / scan-root-missing / scan-path-missing），含具体信息 |
 
 schema 落盘为 `schemas/examples_check_result.schema.json`（draft-07，与 `result.schema.json` 同风格），CI 内用 check-jsonschema 校验后再上传 artifact。
 
@@ -295,12 +293,11 @@ jobs:
 
 | 判定顺序 | 条件 | 状态 |
 | --- | --- | --- |
-| 1 | 清单 YAML 不可解析 / unsupported 或 exclude 含非字符串 / `unsupported`、`scan.exclude`、`scan.paths` 内重复或跨 `supported`（上游条目）、`unsupported`、`scan.exclude`、`scan.paths` 重复（仅 `supported` 内部允许同路径多条出现） / thin workflow 缺 upstream_repo / scan 配置非法 | `error`（config） |
+| 1 | 清单 YAML 不可解析 / unsupported 或 exclude 含非字符串 / `unsupported`、`scan.exclude`、`scan.paths` 内重复或跨 `supported`（上游条目）、`unsupported`、`scan.exclude`、`scan.paths` 重复（仅 `supported` 内部允许同路径多条出现） / thin workflow 缺 upstream_repo / scan 段缺失、未声明有效目标（无 `root` 且无非空 `scan.paths`）、使用已退役 `directories`/`mixed` 或配置非法 | `error`（config） |
 | 2 | 采集 2 次尝试均失败 | `error`（fetch-failed） |
-| 3 | scan 段未声明 `root`（整体缺失或只有 `scan.paths`）——上游无用例或显式选择不覆盖 | `skipped` |
-| 4 | scan root 在扫描仓不存在，或同时声明的 `scan.paths` 指向缺失文件或目录 | `error`（scan-root-missing / scan-path-missing） |
-| 5 | `missing ≠ ∅` | `failed` |
-| 6 | 其余 | `success` |
+| 3 | scan root 在扫描仓不存在，或同时声明的 `scan.paths` 指向缺失文件或目录 | `error`（scan-root-missing / scan-path-missing） |
+| 4 | `missing ≠ ∅` | `failed` |
+| 5 | 其余（完成对账且 `missing = ∅`，含 `unmatched > 0`） | `success` |
 
 ## 4. 接口定义
 
@@ -313,8 +310,8 @@ python3 scripts/examples_check.py \
   --output result.json
 
 环境变量：GH_TOKEN（可选但强烈建议；持续 401/403 判 error）
-退出码：0 = 全部 success / skipped；1 = 存在 failed 或 error；2 = 全局致命（无任何可解析的 thin workflow、用法错误）
-副产物：$GITHUB_STEP_SUMMARY 追加 Markdown 结果表；stdout 打 ::error/::warning/::notice 注解
+退出码：0 = 全部 success；1 = 存在 failed 或 error；2 = 全局致命（无任何可解析的 thin workflow、用法错误）
+副产物：$GITHUB_STEP_SUMMARY 追加 Markdown 结果表；stdout 打 ::error 注解
 ```
 
 引擎内部函数保持可导入（`load_registry` / `build_recorded_set` / `covered` / `reconcile` / `fetch_tree`），`fetch_tree` 以参数注入便于测试替身。
@@ -372,18 +369,18 @@ Step Summary 表（引擎渲染）：
 
 ### 4.3 扫描重放实现（examples_check 内部）
 
-examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` + `include_extensions` + 可选 `paths`）扫描并集合扣除 `exclude`；仍声明 `directories`/`mixed` 的清单标记为 `skipped`。语义规格 = §2.6。引擎不 import 任何共享扫描模块；`bootstrap_manifest.py` 不做任何改动。
+examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` + `include_extensions` + 可选 `paths`）扫描并集合扣除 `exclude`；仍声明 `directories`/`mixed` 的清单均判 `error`（`config`）。语义规格 = §2.6。引擎不 import 任何共享扫描模块；`bootstrap_manifest.py` 不做任何改动。
 
 ### 4.4 接口关系总结
 
-对应用户目标的一句话映射：**要发现「上游 example 比清单多了」，每天定时一次**——workflow `examples-check.yml` 定时唤起 `examples_check.py`；引擎从 thin workflow（实际运行的 yaml）取扫描仓与回落分支、从各清单取 scan 段，经 `fetch_tree`（解析对账 ref：最新 release，无 release / 分离模式回落默认分支，与引擎拉取规则一致；重试一次，败则 error）拿到路径骨架，按 §2.6 规格重放扫描得到上游集，与 `build_recorded_set()` 折算的记录集做覆盖对账；missing 非空即 failed，failed 或 error 任一存在即 exit 1（workflow 红），完全覆盖即 success，未声明树扫描（scan 段无 root）即 skipped，结果落 `result.json` artifact 与 Step Summary，供人分类新 example 后合入清单，次日恢复 success。
+对应用户目标的一句话映射：**要发现「上游 example 比清单多了」，每天定时一次**——workflow `examples-check.yml` 定时唤起 `examples_check.py`；引擎从 thin workflow（实际运行的 yaml）取扫描仓与回落分支、从各清单取 scan 段，经 `fetch_tree`（解析对账 ref：最新 release，无 release / 分离模式回落默认分支，与引擎拉取规则一致；重试一次，败则 error）拿到路径骨架，按 §2.6 规格重放扫描得到上游集，与 `build_recorded_set()` 折算的记录集做覆盖对账；只有 `missing` 非空才判 `failed`，`failed` 或 `error` 任一存在即 exit 1（workflow 红），其余正常完成项均为 `success`，未声明有效 scan 目标或配置异常均收敛为 `error`，结果落 `result.json` artifact 与 Step Summary，供人分类新 example 后合入清单，次日恢复 success。
 
 ## 5. 一致性校验
 
 ### 5.1 设计要素综合检查
 
-- **概念一致性**：全文统一「对账单位 / 上游集 / 记录集 / 扫描仓 / 路径骨架 / 目录简写 / 覆盖」；「对账单位」与既有清单注释（roll、trl）同词。error 的三类原因（config / fetch-failed / scan-root-missing）全文同词；skipped 专指上游没有用例目录。
-- **状态完备性**：对账完成 → success / failed（missing 是否为空）；对账未完成 → error（config / fetch-failed / scan-root-missing 三类原因记入 detail）；对账不适用（上游没有用例目录）→ skipped。无未分类异常路径（未预期异常按 error 兜底并带堆栈进 detail）。
+- **概念一致性**：全文统一「对账单位 / 上游集 / 记录集 / 扫描仓 / 路径骨架 / 目录简写 / 覆盖」；「对账单位」与既有清单注释（roll、trl）同词。`error` 的四类原因（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）全文同词（含原 `skipped` 场景收敛至 `config`）。
+- **状态完备性**：对账完成 → `failed`（仅 `missing ≠ ∅`）/ `success`（其余情况）；对账未完成或未声明有效 scan 目标 → `error`（四类原因记入 `detail`）。无未分类异常路径。
 - **接口完备性**：§1.2 的 4 条需求分别由 cron（需求 3 的定时）、`fetch_tree` 重试、状态枚举、§2.6 规范化表承接；CLI / workflow / schema / summary 四个交付面互相引用一致。
 - **层次一致性**：不做字段校验（引擎职责）、不跑 example（NPU 职责）、不做 Issue 同步（doc-monitor 职责）；exclude 语义只在 §2.6 定义一处，examples_check 是其唯一 CI 实现（bootstrap 不消费）。
 
@@ -442,3 +439,4 @@ examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` +
 | 2026-10-08 | 移除 `--project` 子集输入（workflow、CLI、测试同步）：全量 30 仓顺序执行仅 1–2 分钟，无需子集运行 | 用户决策：不需要，反正很快 |
 | 2026-12-07 | 改进统计口径与输出字段：① `scanned` 在集合层面扣除 `scan.exclude` 覆盖的文件，并将 `scan.paths`（含仅配 `scan.paths` 无 `scan.root` 的项目如 `ray`）去重后纳入 `scanned` 校验与计数；② `scan.root` 升级支持单路径字符串与多路径列表（同步更新 `bootstrap_manifest.py` `--scan-root` 可重复）；③ 新增去重统计字段 `supported_count` / `unsupported_count`（Summary 对应 `supported` / `unsupported` 列），各计数均去重；④ `missing` 保留为 `scanned` 中未出现在 `supported`/`unsupported` 的文件；⑤ `stale_paths` 更名为 `unmatched_paths`（Summary 列 `unmatched`），仅检查 `supported`/`unsupported` 中未匹配 `scanned` 的条目；⑥ `examples-check.yml` 补全失败时 schema 校验并升级 `upload-artifact@v6` | 用户要求：更直观展示清单覆盖情况，避免非过期条目被误称为 stale，并将显式 `scan.paths` 纳入 `scanned`、支持多目录 `scan.root` |
 | 2026-12-08 | 明确重复条目规则并在 Summary 表下方增加字段说明：① 允许同一个 `path` 在 `supported` 中出现多条（如不同参数配置），但禁止 `unsupported` / `scan.exclude` / `scan.paths` 内重复以及 `supported`（上游条目）/ `unsupported` / `scan.exclude`（及 `scan.paths` ∩ `scan.exclude`）跨字段重复，违者判 `error (config)`；② 保持所有字段含义不变，在 Step Summary 表格下方自动附带精简后的 6 个对账字段说明；③ 移除反查全量清单和 `not_in_scope` 统计，只检查实际存在 thin workflow 的项目 | 用户决策：仅允许 `supported` 内重复，以 `missing` 和 `unmatched` 作为核心对账观察字段，只统计实际有 thin workflow 的项目 |
+| 2026-12-08 | 状态机由四态收敛为三态（`success` / `failed` / `error`）：原 `skipped` 场景（无有效 `scan` 目标或使用已退役 `scan.unit`）统一归入 `error`（`config: ...`）并在 `emit_annotations` 打 `::error`；`failed` 明确为仅 `missing ≠ ∅`，其余完成对账均算作 `success`；workflow 仍保持存在 `failed` 或 `error` 时返回 `exit 1` | 用户决策：error 和 skipped 都收敛为 error，仅存在 missing 才判 failed，其余为 success |

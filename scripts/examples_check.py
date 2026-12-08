@@ -94,20 +94,33 @@ def _normalize_extensions(value) -> tuple[str, ...]:
     return tuple(exts)
 
 
-def build_scan_config(scan: dict) -> dict | None:
-    """Translate the scan section. None means the project is skipped."""
-    if not isinstance(scan, dict) or 'root' not in scan:
-        return None
-    root = scan['root']
-    if not isinstance(root, str):
-        raise ConfigError('scan.root must be a string')
-    unit = scan.get('unit') or 'files'
-    if unit in LEGACY_DIRECTORY_UNITS:
-        return None
-    if unit != 'files':
-        raise ConfigError('scan.unit only supports files. Use scan.include_extensions.')
-    extensions = _normalize_extensions(scan.get('include_extensions'))
-    paths = scan.get('paths', [])
+def _norm_entry(value: str) -> str:
+    return value.rstrip('/') or value
+
+
+def _find_duplicates(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    dups: list[str] = []
+    for item in items:
+        norm = _norm_entry(item)
+        if norm in seen and norm not in dups:
+            dups.append(norm)
+        seen.add(norm)
+    return dups
+
+
+def _validate_exclude(value) -> list[str]:
+    exclude = value or []
+    if not isinstance(exclude, list) or not all(
+            isinstance(item, str) for item in exclude):
+        raise ConfigError('scan.exclude must be a list of strings')
+    dups = _find_duplicates(exclude)
+    if dups:
+        raise ConfigError(f"duplicate paths in scan.exclude: {', '.join(dups)}")
+    return exclude
+
+
+def _validate_paths(paths) -> list[str]:
     if not isinstance(paths, list):
         raise ConfigError('scan.paths must be a list of file paths')
     for value in paths:
@@ -117,12 +130,64 @@ def build_scan_config(scan: dict) -> dict | None:
         if (not path.parts or path.is_absolute() or '..' in path.parts
                 or path.as_posix() != value or '\\' in value or PureWindowsPath(value).drive):
             raise ConfigError(f'scan.paths requires a repository-relative file path: {value!r}')
-    exclude = scan.get('exclude') or []
-    if not isinstance(exclude, list) or not all(
-            isinstance(item, str) for item in exclude):
-        raise ConfigError('scan.exclude must be a list of strings')
+    dups = _find_duplicates(paths)
+    if dups:
+        raise ConfigError(f"duplicate paths in scan.paths: {', '.join(dups)}")
+    return paths
+
+
+def _normalize_roots(value) -> tuple[str, ...]:
+    if isinstance(value, str):
+        raw = [value]
+    elif isinstance(value, list) and value:
+        raw = value
+    else:
+        raise ConfigError('scan.root must be a string or a non-empty list of strings')
+
+    roots: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise ConfigError('scan.root entries must be strings')
+        if item == '':
+            roots.append('')
+            continue
+        if not item.strip() or '\\' in item or PureWindowsPath(item).drive:
+            raise ConfigError(
+                f'scan.root requires a repository-relative directory path: {item!r}')
+        raw_path = PurePosixPath(item)
+        if raw_path.is_absolute() or '..' in raw_path.parts:
+            raise ConfigError(
+                f'scan.root requires a repository-relative directory path: {item!r}')
+        norm = raw_path.as_posix()
+        roots.append('' if norm == '.' else norm)
+    return tuple(dict.fromkeys(roots))
+
+
+def build_scan_config(scan: dict) -> dict:
+    """Translate the scan section; raises ConfigError when invalid or retired."""
+    if not isinstance(scan, dict):
+        raise ConfigError('scan must be a mapping')
+    has_root = 'root' in scan
+    unit = scan.get('unit') or 'files'
+    if unit in LEGACY_DIRECTORY_UNITS:
+        raise ConfigError(
+            f'scan.unit={unit} retired. Use scan.include_extensions.')
+    if unit != 'files':
+        raise ConfigError(
+            'scan.unit only supports files. Use scan.include_extensions.')
+    paths = _validate_paths(scan.get('paths', []))
+    exclude = _validate_exclude(scan.get('exclude'))
+    if not has_root:
+        return {
+            'roots': (),
+            'include_extensions': (),
+            'paths': paths,
+            'exclude': exclude,
+        }
+    roots = _normalize_roots(scan['root'])
+    extensions = _normalize_extensions(scan.get('include_extensions'))
     return {
-        'root': root,
+        'roots': roots,
         'include_extensions': extensions,
         'paths': paths,
         'exclude': exclude,
@@ -140,36 +205,58 @@ def load_manifest(path: Path) -> dict:
     supported = data.get('supported') or []
     if not isinstance(supported, list):
         raise ConfigError('supported must be a list')
+    seen_supported: set[str] = set()
+    unique_supported_count = 0
+    sup_upstream_paths: list[str] = []
     recorded: list[str] = []
     for entry in supported:
         if not isinstance(entry, dict):
             raise ConfigError('supported entries must be mappings')
+        fingerprint = json.dumps(entry, sort_keys=True, ensure_ascii=False, default=str)
+        if fingerprint not in seen_supported:
+            seen_supported.add(fingerprint)
+            unique_supported_count += 1
         if entry.get('source', 'upstream') == 'project':
             continue
         path_value = entry.get('path')
         if not isinstance(path_value, str) or not path_value.strip():
             raise ConfigError('supported entries must carry a path')
+        sup_upstream_paths.append(path_value)
         recorded.append(path_value)
     unsupported = data.get('unsupported') or []
     if not isinstance(unsupported, list) or not all(
             isinstance(item, str) for item in unsupported):
         raise ConfigError('unsupported must be a list of strings')
+    unsup_dups = _find_duplicates(unsupported)
+    if unsup_dups:
+        raise ConfigError(f"duplicate paths in unsupported: {', '.join(unsup_dups)}")
     recorded.extend(unsupported)
-    scan = data.get('scan')
-    scan = scan if isinstance(scan, dict) else {}
+    unique_recorded = list(dict.fromkeys(recorded))
+    raw_scan = data.get('scan')
+    if raw_scan is None:
+        scan = {}
+    elif isinstance(raw_scan, dict):
+        scan = raw_scan
+    else:
+        raise ConfigError('scan must be a mapping')
     config = build_scan_config(scan)
-    skip_detail = ''
-    if config is None:
-        if 'root' in scan:
-            skip_detail = f"scan.unit={scan['unit']} retired. Use scan.include_extensions."
-        elif 'paths' in scan:
-            skip_detail = 'scan.paths allowlist, no tree scan declared'
-        else:
-            skip_detail = 'no scan section, no tree scan declared'
+    sup_norms = {_norm_entry(p) for p in sup_upstream_paths}
+    unsup_norms = {_norm_entry(u) for u in unsupported}
+    excl_norms = {_norm_entry(e) for e in config['exclude']}
+    paths_norms = {_norm_entry(p) for p in config['paths']}
+    for label, overlap in (
+        ('supported and unsupported', sorted(sup_norms & unsup_norms)),
+        ('supported and scan.exclude', sorted(sup_norms & excl_norms)),
+        ('unsupported and scan.exclude', sorted(unsup_norms & excl_norms)),
+        ('scan.paths and scan.exclude', sorted(paths_norms & excl_norms)),
+    ):
+        if overlap:
+            raise ConfigError(f"duplicate paths across {label}: {', '.join(overlap)}")
     return {
         'scan_config': config,
-        'skip_detail': skip_detail,
-        'recorded': recorded,
+        'recorded': unique_recorded,
+        'supported_count': unique_supported_count,
+        'unsupported_count': len(unsupported),
     }
 
 
@@ -178,19 +265,27 @@ def load_manifest(path: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 def scan_units(repo_root: Path, cfg: dict) -> list[str]:
-    examples_root = repo_root / cfg['root']
-    if not examples_root.is_dir():
-        raise ScanRootMissing(f"{cfg['root'] or '.'}/ not found under {repo_root}")
+    found: set[str] = set()
     extensions = cfg['include_extensions']
-    found = {
-        path.relative_to(repo_root).as_posix()
-        for path in examples_root.rglob('*')
-        if path.suffix in extensions and path.is_file()
-    }
+    missing_roots: list[str] = []
+    for rel_root in cfg['roots']:
+        examples_root = repo_root / rel_root
+        if not examples_root.is_dir():
+            missing_roots.append(f"{rel_root or '.'}/")
+            continue
+        found.update(
+            path.relative_to(repo_root).as_posix()
+            for path in examples_root.rglob('*')
+            if path.suffix in extensions and path.is_file()
+        )
+    if missing_roots:
+        raise ScanRootMissing(f"{', '.join(missing_roots)} not found under {repo_root}")
     missing = sorted({path for path in cfg['paths'] if not (repo_root / path).is_file()})
     if missing:
         raise ScanPathMissing(', '.join(missing))
-    return sorted(found.union(cfg['paths']))
+    combined = found.union(cfg['paths'])
+    exclude = cfg['exclude']
+    return sorted(path for path in combined if not covered(path, exclude))
 
 
 def materialize_skeleton(paths: list[str], root: Path) -> None:
@@ -202,28 +297,28 @@ def materialize_skeleton(paths: list[str], root: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# reconciliation (§2.4)
+# reconciliation
 # ---------------------------------------------------------------------------
 
+def _matches_prefix(path: str, entry: str) -> bool:
+    norm = entry.rstrip('/')
+    return bool(norm) and (path == norm or path.startswith(norm + '/'))
+
+
 def covered(path: str, covering: list[str]) -> bool:
-    for entry in covering:
-        norm = entry.rstrip('/')
-        if path == norm or path.startswith(norm + '/'):
-            return True
-    return False
+    return any(_matches_prefix(path, entry) for entry in covering)
 
 
-def reconcile(units: list[str], recorded: list[str],
-              exclude: list[str]) -> dict:
-    covering = list(recorded) + list(exclude)
-    missing = [p for p in units if not covered(p, covering)]
-    stale = [r for r in covering if not _entry_matches(r, units)]
-    return {'missing': missing, 'stale': stale}
+def reconcile(units: list[str], recorded: list[str]) -> dict:
+    unique_units = list(dict.fromkeys(units))
+    unique_recorded = list(dict.fromkeys(recorded))
+    missing = [p for p in unique_units if not covered(p, unique_recorded)]
+    unmatched = [r for r in unique_recorded if not _entry_matches(r, unique_units)]
+    return {'missing': missing, 'unmatched': unmatched}
 
 
 def _entry_matches(entry: str, units: list[str]) -> bool:
-    norm = entry.rstrip('/')
-    return any(p == norm or p.startswith(norm + '/') for p in units)
+    return any(_matches_prefix(path, entry) for path in units)
 
 
 # ---------------------------------------------------------------------------
@@ -327,59 +422,69 @@ def fetch_tree_with_retry(repo: str, default_branch: str, token: str | None,
 # per-project check
 # ---------------------------------------------------------------------------
 
-def check_project(project: str, info: dict, manifest_path: Path,
-                  fetcher) -> dict:
-    """Return one projects[] entry; never raises (failures become statuses)."""
-    result = {
+def _empty_project_result(project: str, scan_repo: str,
+                          detail: str = '') -> dict:
+    return {
         'project': project,
         'status': 'error',
-        'scan_repo': info.get('examples_repo') or info.get('upstream_repo') or '',
+        'scan_repo': scan_repo,
         'target_ref': '',
         'scanned_count': 0,
         'recorded_count': 0,
+        'supported_count': 0,
+        'unsupported_count': 0,
         'missing_paths': [],
-        'stale_paths': [],
-        'detail': '',
+        'unmatched_paths': [],
+        'detail': detail,
     }
+
+
+def check_project(project: str, info: dict, manifest_path: Path,
+                  fetcher) -> dict:
+    """Return one projects[] entry; never raises (failures become statuses)."""
+    scan_repo = info.get('examples_repo') or info.get('upstream_repo') or ''
+    result = _empty_project_result(project, scan_repo)
     try:
         if not info.get('upstream_repo'):
             raise ConfigError('thin workflow lacks with.upstream_repo')
         manifest = load_manifest(manifest_path)
     except ConfigError as exc:
-        result['detail'] = f'config: {exc}'
+        result['detail'] = str(exc)
         return result
     recorded = manifest['recorded']
-    result['recorded_count'] = len(recorded)
     cfg = manifest['scan_config']
-    if cfg is None:
-        result['status'] = 'skipped'
-        result['detail'] = manifest['skip_detail']
-        return result
-    try:
-        fetched = fetcher(result['scan_repo'], info['default_branch'])
-    except FetchError as exc:
-        result['detail'] = f'fetch-failed: {exc}'
-        return result
-    result['target_ref'] = fetched['ref']
-    result['ref_source'] = fetched['ref_source']
-    result['tree_sha'] = fetched['tree_sha']
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        materialize_skeleton(fetched['paths'], root)
+    if not cfg['roots'] and not cfg['paths']:
+        units: list[str] = []
+    else:
         try:
-            units = scan_units(root, cfg)
-        except ScanRootMissing as exc:
-            result['detail'] = f'scan-root-missing: {exc}'
+            fetched = fetcher(result['scan_repo'], info['default_branch'])
+        except FetchError as exc:
+            result['detail'] = f'fetch-failed: {exc}'
             return result
-        except ScanPathMissing as exc:
-            result['detail'] = f'scan-path-missing: {exc}'
-            return result
+        result['target_ref'] = fetched['ref']
+        result['ref_source'] = fetched['ref_source']
+        result['tree_sha'] = fetched['tree_sha']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            materialize_skeleton(fetched['paths'], root)
+            try:
+                units = scan_units(root, cfg)
+            except ScanRootMissing as exc:
+                result['detail'] = f'scan-root-missing: {exc}'
+                return result
+            except ScanPathMissing as exc:
+                result['detail'] = f'scan-path-missing: {exc}'
+                return result
     result['scanned_count'] = len(units)
-    outcome = reconcile(units, recorded, cfg['exclude'])
+    result['recorded_count'] = len(recorded)
+    result['supported_count'] = manifest['supported_count']
+    result['unsupported_count'] = manifest['unsupported_count']
+    outcome = reconcile(units, recorded)
     result['missing_paths'] = outcome['missing']
-    result['stale_paths'] = outcome['stale']
+    result['unmatched_paths'] = outcome['unmatched']
     if outcome['missing']:
         result['status'] = 'failed'
+        result['detail'] = f"missing {len(outcome['missing'])} examples"
     else:
         result['status'] = 'success'
     return result
@@ -396,26 +501,35 @@ def render_summary(result: dict) -> str:
         (f"total {len(result['projects'])}: "
          f"success {result['summary']['success']}, "
          f"failed {result['summary']['failed']}, "
-         f"error {result['summary']['error']}, "
-         f"skipped {result['summary']['skipped']}"),
+         f"error {result['summary']['error']}"),
         '',
-        '| project | status | scan_repo@ref | scanned | recorded | missing | stale | detail |',
-        '| --- | --- | --- | --- | --- | --- | --- | --- |',
+        '| project | status | scan_repo@ref | scanned | recorded | supported | unsupported | missing | unmatched | detail |',
+        '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ]
     for entry in result['projects']:
         ref = entry.get('target_ref') or '–'
+        detail = str(entry['detail']).replace('|', '\\|').replace('\n', ' ')
         lines.append(
             f"| {entry['project']} | {entry['status']} "
             f"| {entry['scan_repo']}@{ref} "
             f"| {entry.get('scanned_count', 0)} "
             f"| {entry.get('recorded_count', 0)} "
+            f"| {entry.get('supported_count', 0)} "
+            f"| {entry.get('unsupported_count', 0)} "
             f"| {len(entry['missing_paths'])} "
-            f"| {len(entry['stale_paths'])} "
-            f"| {entry['detail']} |")
-    if result.get('not_in_scope'):
-        lines.append('')
-        lines.append('不在范围（有清单无 thin workflow，看护未上线）：'
-                     + ', '.join(result['not_in_scope']))
+            f"| {len(entry['unmatched_paths'])} "
+            f'| {detail} |')
+    lines.extend([
+        '',
+        '### 字段说明',
+        '',
+        '- `scanned`：`scan.root`（按 `include_extensions`）与 `scan.paths` 合并去重并扣除 `scan.exclude` 后的上游文件数。',
+        '- `recorded`：参与上游对账的去重路径数（`supported` 上游条目 ∪ `unsupported`）。',
+        '- `supported`：清单 `supported` 去重条目数（允许同路径多配置，含 `source: project`）。',
+        '- `unsupported`：清单 `unsupported` 条目数。',
+        '- `missing`：`scanned` 中未被 `supported` / `unsupported` 覆盖的文件数（`> 0` 判红，明细见 `missing_paths`）。',
+        '- `unmatched`：`supported` / `unsupported` 中未匹配到 `scanned` 的条目数（不判红，明细见 `unmatched_paths`）。',
+    ])
     return '\n'.join(lines) + '\n'
 
 
@@ -429,8 +543,6 @@ def emit_annotations(result: dict) -> None:
                   f' upstream unit(s): {preview}{suffix}')
         elif entry['status'] == 'error':
             print(f"::error::{entry['project']} {entry['detail']}")
-        elif entry['status'] == 'skipped':
-            print(f"::notice::{entry['project']} skipped: {entry['detail']}")
 
 
 def write_step_summary(text: str) -> None:
@@ -455,17 +567,15 @@ def git_ref() -> str:
 # entry point
 # ---------------------------------------------------------------------------
 
-def build_result(trigger: str, projects: list[dict],
-                 not_in_scope: list[str]) -> dict:
+def build_result(trigger: str, projects: list[dict]) -> dict:
     summary = {status: sum(1 for e in projects if e['status'] == status)
-               for status in ('success', 'failed', 'error', 'skipped')}
+               for status in ('success', 'failed', 'error')}
     return {
         'schema_version': 1,
         'trigger': trigger,
         'run_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'workflows_ref': git_ref(),
         'summary': summary,
-        'not_in_scope': not_in_scope,
         'projects': projects,
     }
 
@@ -478,10 +588,6 @@ def run(args: argparse.Namespace) -> int:
         raise FatalError(f'no workflow under {workflows_dir} calls the engine')
     token = args.token or os.environ.get('GH_TOKEN') or None
 
-    manifest_projects = {p.parent.name for p in
-                         projects_root.glob('*/examples_manifest.yaml')}
-    not_in_scope = sorted(manifest_projects - set(thin))
-
     names = sorted(thin)
     projects: list[dict] = []
     for index, name in enumerate(names):
@@ -489,23 +595,19 @@ def run(args: argparse.Namespace) -> int:
             time.sleep(INTER_PROJECT_PAUSE_SECONDS)
         info = thin[name]
         prefer_release = not info.get('examples_repo')
-        fetcher = (lambda repo, branch, _t=token, _p=prefer_release:
-                   fetch_tree_with_retry(repo, branch, _t, _p))
+
+        def fetcher(repo: str, branch: str, _t=token, _p=prefer_release) -> dict:
+            return fetch_tree_with_retry(repo, branch, _t, _p)
         manifest_path = projects_root / name / 'examples_manifest.yaml'
         if not manifest_path.is_file():
-            projects.append({
-                'project': name, 'status': 'error',
-                'scan_repo': info.get('examples_repo')
-                or info.get('upstream_repo') or '',
-                'target_ref': '', 'scanned_count': 0, 'recorded_count': 0,
-                'missing_paths': [], 'stale_paths': [],
-                'detail': 'config: examples_manifest.yaml not found',
-            })
+            scan_repo = info.get('examples_repo') or info.get('upstream_repo') or ''
+            projects.append(_empty_project_result(
+                name, scan_repo, 'examples_manifest.yaml not found'))
             continue
         projects.append(check_project(name, info, manifest_path, fetcher))
 
     result = build_result(os.environ.get('GITHUB_EVENT_NAME') or 'manual',
-                          projects, not_in_scope)
+                          projects)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n',

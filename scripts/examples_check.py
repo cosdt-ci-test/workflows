@@ -21,7 +21,6 @@ FETCH_RETRY_WAIT_SECONDS = 10
 INTER_PROJECT_PAUSE_SECONDS = 0.5
 HTTP_TIMEOUT_SECONDS = 60
 CLONE_TIMEOUT_SECONDS = 300
-MISSING_DETAIL_LIMIT = 3
 MISSING_ANNOTATION_LIMIT = 20
 
 
@@ -445,14 +444,6 @@ def _empty_project_result(project: str, scan_repo: str,
     }
 
 
-def _format_missing_reason(missing_paths: list[str], limit: int) -> str:
-    """Format missing upstream units consistently for detail and annotations."""
-    preview = ', '.join(missing_paths[:limit])
-    extra = len(missing_paths) - limit
-    suffix = f' (+{extra} more)' if extra > 0 else ''
-    return f'missing {len(missing_paths)} upstream unit(s): {preview}{suffix}'
-
-
 def check_project(project: str, info: dict, manifest_path: Path,
                   fetcher) -> dict:
     """Return one projects[] entry; never raises (failures become statuses)."""
@@ -495,8 +486,7 @@ def check_project(project: str, info: dict, manifest_path: Path,
     result['unmatched_paths'] = outcome['unmatched']
     if outcome['missing']:
         result['status'] = 'failed'
-        result['detail'] = _format_missing_reason(
-            outcome['missing'], MISSING_DETAIL_LIMIT)
+        result['detail'] = f"missing {len(outcome['missing'])} upstream examples"
     else:
         result['status'] = 'success'
     return result
@@ -548,9 +538,11 @@ def render_summary(result: dict) -> str:
 def emit_annotations(result: dict) -> None:
     for entry in result['projects']:
         if entry['status'] == 'failed':
-            reason = _format_missing_reason(
-                entry['missing_paths'], MISSING_ANNOTATION_LIMIT)
-            print(f"::error::{entry['project']} {reason}")
+            preview = ', '.join(entry['missing_paths'][:MISSING_ANNOTATION_LIMIT])
+            extra = (len(entry['missing_paths']) - MISSING_ANNOTATION_LIMIT)
+            suffix = f' (+{extra} more)' if extra > 0 else ''
+            print(f"::error::{entry['project']} missing {len(entry['missing_paths'])}"
+                  f' upstream unit(s): {preview}{suffix}')
         elif entry['status'] == 'error':
             print(f"::error::{entry['project']} {entry['detail']}")
 

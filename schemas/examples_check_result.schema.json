@@ -116,7 +116,7 @@
           },
           "detail": {
             "type": "string",
-            "description": "Failure or error reason (missing unit summary for failed; config, fetch-failed, scan-root-missing, or scan-path-missing for error). Empty on success."
+            "description": "Failure or error reason ('missing N upstream examples' for failed; config, fetch-failed, scan-root-missing, or scan-path-missing for error). Empty on success."
           }
         },
         "allOf": [

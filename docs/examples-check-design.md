@@ -151,7 +151,7 @@ stateDiagram-v2
 | 状态 | 含义 | job | 注解 |
 | --- | --- | --- | --- |
 | `success` | 对账完成，无 `missing`（含 `unmatched > 0` 等其余情况） | 绿 | — |
-| `failed` | 对账完成，存在 `missing`（`missing ≠ ∅`）——仅当有 `missing` 时才判 `failed`；`detail` 写 `missing N upstream unit(s): ...`（预览前 3 条） | **红** | `::error`，列出 missing（截断到前 20 条） |
+| `failed` | 对账完成，存在 `missing`（`missing ≠ ∅`）——仅当有 `missing` 时才判 `failed`；`detail` 写 `missing N upstream examples` | **红** | `::error`，列出 missing（截断到前 20 条） |
 | `error` | 对账未完成（含原 `skipped` 收敛项）：`config`（含缺 `scan`/空 `scan.paths`/已退役 `unit`）/ `fetch-failed` / `scan-root-missing` / `scan-path-missing`，细分原因进 `detail` | **红** | `::error` + detail |
 
 **job 结论 = 引擎退出码**：任一 `failed` 或 `error` → exit 1（workflow 红）；全部 `success` → exit 0。全局致命错误（一个可解析的 thin workflow 都没有、CLI 用法错）→ exit 2。
@@ -234,7 +234,7 @@ examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 
         "recipes/qat_single_device.py"
       ],
       "unmatched_paths": [],
-      "detail": "missing 2 upstream unit(s): recipes/dev/async_grpo_full_finetune_distributed.py, recipes/qat_single_device.py"
+      "detail": "missing 2 upstream examples"
     },
     {
       "project": "ray",
@@ -262,7 +262,7 @@ examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 
 | `scanned_count` / `recorded_count` / `supported_count` / `unsupported_count` | 去重后的扫描文件数（已集合扣除 `exclude`）、清单去重上游路径数、清单 `supported` 去重条目数、清单 `unsupported` 去重条目数 |
 | `missing_paths` | 在 `scanned` 中但未出现在 `supported`/`unsupported` 中的路径（判红依据，全量列出） |
 | `unmatched_paths` | 在 `supported`（上游条目）/`unsupported` 中但未在 `scanned` 中匹配到文件的条目（提示，不判红） |
-| `detail` | `failed`（缺登数量与前 3 条路径预览 `missing N upstream unit(s): ...`）或 `error`（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）的具体原因；`success` 为空 |
+| `detail` | `failed`（`missing N upstream examples`）或 `error`（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）的具体原因；`success` 为空 |
 
 schema 落盘为 `schemas/examples_check_result.schema.json`（draft-07，与 `result.schema.json` 同风格），CI 内用 check-jsonschema 校验后再上传 artifact。
 
@@ -363,7 +363,7 @@ Step Summary 表（引擎渲染）：
 ```text
 | project | status | scan_repo@ref | scanned | recorded | supported | unsupported | missing | unmatched | detail |
 | ------- | ------ | ------------- | ------- | -------- | --------- | ----------- | ------- | --------- | ------ |
-| torchtune | failed | meta-pytorch/torchtune@main | 23 | 21 | 8 | 13 | 2 | 0 | missing 2 upstream unit(s): recipes/dev/async_grpo_full_finetune_distributed.py, recipes/qat_single_device.py |
+| torchtune | failed | meta-pytorch/torchtune@main | 23 | 21 | 8 | 13 | 2 | 0 | missing 2 upstream examples |
 | ray | success | ray-project/ray@ray-2.52.0 | 2 | 2 | 16 | 0 | 0 | 0 |  |
 ```
 
@@ -440,4 +440,4 @@ examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` +
 | 2026-12-07 | 改进统计口径与输出字段：① `scanned` 在集合层面扣除 `scan.exclude` 覆盖的文件，并将 `scan.paths`（含仅配 `scan.paths` 无 `scan.root` 的项目如 `ray`）去重后纳入 `scanned` 校验与计数；② `scan.root` 升级支持单路径字符串与多路径列表（同步更新 `bootstrap_manifest.py` `--scan-root` 可重复）；③ 新增去重统计字段 `supported_count` / `unsupported_count`（Summary 对应 `supported` / `unsupported` 列），各计数均去重；④ `missing` 保留为 `scanned` 中未出现在 `supported`/`unsupported` 的文件；⑤ `stale_paths` 更名为 `unmatched_paths`（Summary 列 `unmatched`），仅检查 `supported`/`unsupported` 中未匹配 `scanned` 的条目；⑥ `examples-check.yml` 补全失败时 schema 校验并升级 `upload-artifact@v6` | 用户要求：更直观展示清单覆盖情况，避免非过期条目被误称为 stale，并将显式 `scan.paths` 纳入 `scanned`、支持多目录 `scan.root` |
 | 2026-12-08 | 明确重复条目规则并在 Summary 表下方增加字段说明：① 允许同一个 `path` 在 `supported` 中出现多条（如不同参数配置），但禁止 `unsupported` / `scan.exclude` / `scan.paths` 内重复以及 `supported`（上游条目）/ `unsupported` / `scan.exclude`（及 `scan.paths` ∩ `scan.exclude`）跨字段重复，违者判 `error (config)`；② 保持所有字段含义不变，在 Step Summary 表格下方自动附带精简后的 6 个对账字段说明；③ 移除反查全量清单和 `not_in_scope` 统计，只检查实际存在 thin workflow 的项目 | 用户决策：仅允许 `supported` 内重复，以 `missing` 和 `unmatched` 作为核心对账观察字段，只统计实际有 thin workflow 的项目 |
 | 2026-12-08 | 状态机由四态收敛为三态（`success` / `failed` / `error`）：原 `skipped` 场景（无有效 `scan` 目标或使用已退役 `scan.unit`）统一归入 `error`（`config: ...`）并在 `emit_annotations` 打 `::error`；`failed` 明确为仅 `missing ≠ ∅`，其余完成对账均算作 `success`；workflow 仍保持存在 `failed` 或 `error` 时返回 `exit 1` | 用户决策：error 和 skipped 都收敛为 error，仅存在 missing 才判 failed，其余为 success |
-| 2026-12-08 | 为 `failed` 与 `error` 均在 `detail` 中强制给出原因（并在 Schema 增加 `if/then` 校验：`status ∈ {failed, error}` 时 `detail` 非空）：`failed` 填充 `missing N upstream unit(s): ...`（预览前 3 条，完整明细仍在 `missing_paths`） | 用户要求：`failed` 和 `error` 都需要在 `detail` 给出原因 |
+| 2026-12-08 | 为 `failed` 与 `error` 均在 `detail` 中强制给出原因（并在 Schema 增加 `if/then` 校验：`status ∈ {failed, error}` 时 `detail` 非空）：`failed` 仅输出简明计数 `missing N upstream examples`（不列具体路径，完整明细仍在 `missing_paths`） | 用户要求：`failed` 和 `error` 都需要在 `detail` 给出原因，且 `failed` 的 `detail` 只写数量 |

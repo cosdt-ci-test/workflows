@@ -163,26 +163,20 @@ def _normalize_roots(value) -> tuple[str, ...]:
     return tuple(dict.fromkeys(roots))
 
 
-def build_scan_config(scan: dict) -> dict:
-    """Translate the scan section; raises ConfigError when invalid or empty."""
+def build_scan_config(scan: dict) -> dict | None:
+    """Translate the scan section; None means retired scan unit (error)."""
     if not isinstance(scan, dict):
-        raise ConfigError('scan must be a mapping')
+        return None
     has_root = 'root' in scan
-    has_paths = 'paths' in scan
-    if not has_root and not has_paths:
-        raise ConfigError('no scan section, no tree scan declared')
     unit = scan.get('unit') or 'files'
     if unit in LEGACY_DIRECTORY_UNITS:
-        raise ConfigError(
-            f'scan.unit={unit} retired. Use scan.include_extensions.')
+        return None
     if unit != 'files':
         raise ConfigError(
             'scan.unit only supports files. Use scan.include_extensions.')
     paths = _validate_paths(scan.get('paths', []))
     exclude = _validate_exclude(scan.get('exclude'))
     if not has_root:
-        if not paths:
-            raise ConfigError('scan.paths empty, no scan target declared')
         return {
             'roots': (),
             'include_extensions': (),
@@ -245,10 +239,13 @@ def load_manifest(path: Path) -> dict:
     else:
         raise ConfigError('scan must be a mapping')
     config = build_scan_config(scan)
+    exclude_list = (config['exclude'] if config is not None
+                    else _validate_exclude(scan.get('exclude')))
+    paths_list = config['paths'] if config is not None else []
     sup_norms = {_norm_entry(p) for p in sup_upstream_paths}
     unsup_norms = {_norm_entry(u) for u in unsupported}
-    excl_norms = {_norm_entry(e) for e in config['exclude']}
-    paths_norms = {_norm_entry(p) for p in config['paths']}
+    excl_norms = {_norm_entry(e) for e in exclude_list}
+    paths_norms = {_norm_entry(p) for p in paths_list}
     for label, overlap in (
         ('supported and unsupported', sorted(sup_norms & unsup_norms)),
         ('supported and scan.exclude', sorted(sup_norms & excl_norms)),
@@ -257,8 +254,17 @@ def load_manifest(path: Path) -> dict:
     ):
         if overlap:
             raise ConfigError(f"duplicate entry across {label}: {', '.join(overlap)}")
+    scan_error = ''
+    if config is None:
+        unit = scan.get('unit')
+        if unit in LEGACY_DIRECTORY_UNITS:
+            scan_error = (
+                f'config: scan.unit={unit} retired. Use scan.include_extensions.')
+        else:
+            scan_error = 'config: invalid scan section'
     return {
         'scan_config': config,
+        'scan_error': scan_error,
         'recorded': unique_recorded,
         'supported_count': unique_supported_count,
         'unsupported_count': len(unsupported),
@@ -461,25 +467,32 @@ def check_project(project: str, info: dict, manifest_path: Path,
     result['supported_count'] = manifest['supported_count']
     result['unsupported_count'] = manifest['unsupported_count']
     cfg = manifest['scan_config']
-    try:
-        fetched = fetcher(result['scan_repo'], info['default_branch'])
-    except FetchError as exc:
-        result['detail'] = f'fetch-failed: {exc}'
+    if cfg is None:
+        result['status'] = 'error'
+        result['detail'] = manifest['scan_error']
         return result
-    result['target_ref'] = fetched['ref']
-    result['ref_source'] = fetched['ref_source']
-    result['tree_sha'] = fetched['tree_sha']
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        materialize_skeleton(fetched['paths'], root)
+    if not cfg['roots'] and not cfg['paths']:
+        units: list[str] = []
+    else:
         try:
-            units = scan_units(root, cfg)
-        except ScanRootMissing as exc:
-            result['detail'] = f'scan-root-missing: {exc}'
+            fetched = fetcher(result['scan_repo'], info['default_branch'])
+        except FetchError as exc:
+            result['detail'] = f'fetch-failed: {exc}'
             return result
-        except ScanPathMissing as exc:
-            result['detail'] = f'scan-path-missing: {exc}'
-            return result
+        result['target_ref'] = fetched['ref']
+        result['ref_source'] = fetched['ref_source']
+        result['tree_sha'] = fetched['tree_sha']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            materialize_skeleton(fetched['paths'], root)
+            try:
+                units = scan_units(root, cfg)
+            except ScanRootMissing as exc:
+                result['detail'] = f'scan-root-missing: {exc}'
+                return result
+            except ScanPathMissing as exc:
+                result['detail'] = f'scan-path-missing: {exc}'
+                return result
     result['scanned_count'] = len(units)
     outcome = reconcile(units, recorded)
     result['missing_paths'] = outcome['missing']

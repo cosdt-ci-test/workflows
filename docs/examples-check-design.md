@@ -22,7 +22,7 @@ examples 看护的现役实现是共享引擎 `examples-template.yml` + `scripts
 ### 1.3 设计定性
 
 - 新增一个独立 workflow（`.github/workflows/examples-check.yml`）+ 一个引擎脚本（`scripts/examples_check.py`）。
-- `examples_check.py` 自带完整的扫描重放实现，语义规格以本文档 §2.6 为唯一定义（含 `scan.exclude` 消费、`root: ''` 语义）；不依赖、不 import 任何共享扫描模块或 `bootstrap_manifest.py`。
+- `examples_check.py` 自带完整的扫描重放实现，语义规格以本文档 §2.6 为唯一定义（含 `scan.exclude` 消费、`root: ''` 语义）；不依赖、不 import 任何外部共享扫描模块。
 - 不修改 examples 引擎（`examples-template.yml`、`check_supported_entries.py`）的任何行为。
 
 ### 1.4 设计基线
@@ -85,7 +85,7 @@ flowchart LR
 
 ### 2.3 核心问题一：不 clone 上游重放扫描规则（采集与规则实现）
 
-对账的公信力取决于「重放的规则」与清单 scan 段声明的语义一致。本仓没有也不需要共享扫描代码：规则的单一来源是**本文档 §2.6 的语义规格**，examples_check 按规格实现并用单测固化（§5.2）；`bootstrap_manifest.py`（onboarding 初始化器，扫描逻辑内联其文件中）不是本检查的依赖——若其实现与规格漂移，属 onboarding 工具自身缺陷，在新项目接入后的首次对账即暴露。
+对账的公信力取决于「重放的规则」与清单 scan 段声明的语义一致。本仓没有也不需要共享扫描代码：规则的单一来源是**本文档 §2.6 的语义规格**，examples_check 按规格实现并用单测固化（§5.2）。
 
 **选择：Trees API 采集 + 路径骨架 + 规格内重放。**
 
@@ -190,7 +190,7 @@ stateDiagram-v2
 
 #### 2.6.2 `scan.exclude` 的消费
 
-examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 时按字面路径与目录前缀语义从扫描文件集合中**集合扣除**（`scanned = (root_files ∪ scan.paths) − exclude`），而非简单的数量相减；因此 `scanned_count` 反映扣除排除项后实际待覆盖的上游文件数，且 `scan.exclude` 条目不会进入 `unmatched_paths`。`bootstrap_manifest.py` 不消费 exclude：它重新生成清单时整文件覆盖，exclude 段与 unsupported 注释本就需要人工回填（其 docstring 已注明）。
+examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 时按字面路径与目录前缀语义从扫描文件集合中**集合扣除**（`scanned = (root_files ∪ scan.paths) − exclude`），而非简单的数量相减；因此 `scanned_count` 反映扣除排除项后实际待覆盖的上游文件数，且 `scan.exclude` 条目不会进入 `unmatched_paths`。
 
 #### 2.6.3 `scan.root`（单路径或多路径）与 `scan.paths`
 
@@ -204,7 +204,6 @@ examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 
 | --- | --- | --- |
 | `check_supported_entries.py`（引擎 manifest-check） | 校验 supported 字段完整性、派发矩阵 | 互不重叠：本检查只看覆盖，不看字段 |
 | thin workflow（`*-examples.yml`，30 个） | 引擎的运行时触发器与 `with:` 输入声明 | 本检查的单一事实来源：扫描仓、回落分支全部从这里读，不读 projects.yaml |
-| `bootstrap_manifest.py`（onboarding 工具，扫描逻辑内联） | 初始化清单（docstring 明示 CI 不调用） | 不是本检查的依赖；scan 段语义规格归本文档 §2.6，其实现与规格的偏差属自身缺陷，接入后首次对账即暴露 |
 | upstream-doc-monitor | 上游文档变化 → Issue | 模式参考（错误归属哲学）；本检查无状态、无 Issue |
 
 ## 3. 核心数据结构
@@ -361,7 +360,7 @@ Step Summary 表（引擎渲染）：
 
 ### 4.3 扫描重放实现（examples_check 内部）
 
-examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` + `include_extensions` + 可选 `paths`）扫描并集合扣除 `exclude`；仍声明 `directories`/`mixed` 的清单均判 `error`（`config`）。语义规格 = §2.6。引擎不 import 任何共享扫描模块；`bootstrap_manifest.py` 不做任何改动。
+examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` + `include_extensions` + 可选 `paths`）扫描并集合扣除 `exclude`；仍声明 `directories`/`mixed` 的清单均判 `error`（`config`）。语义规格 = §2.6。引擎不 import 任何共享扫描模块。
 
 ### 4.4 接口关系总结
 
@@ -438,3 +437,4 @@ examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` +
 | 2026-12-08 | 精简配置错误 `detail` 提示：移除 `config: ` 前缀（直接输出具体错误文本），并将 `duplicate entry` 统一改为 `duplicate paths` | 用户要求：无需 `config:` 前缀，`duplicate entry` 改为 `duplicate paths` |
 | 2026-12-08 | 统一 `error` 状态清零规则：所有 `error`（含 `config`、`fetch-failed`、`scan-root-missing`、`scan-path-missing`、已退役 `scan.unit`）均不再统计清单与扫描数量，6 个数值列全部为 `0` | 用户要求：`error` 状态不用统计数量，都为 `0` |
 | 2026-12-08 | 删除 `schemas/examples_check_result.schema.json` 并移除 `.github/workflows/examples-check.yml` 中的 `Validate result.json`（`check-jsonschema`）步骤，`result.json` 仍作为 artifact 上传 | 用户决策：当前为人工对账，不需要单独维护结果 Schema |
+| 2026-12-08 | 删除离线初始化脚本 `scripts/bootstrap_manifest.py` 并清理主文档与设计文档中的引用 | 用户决策：不再需要 `bootstrap_manifest.py` |

@@ -529,25 +529,16 @@ def render_summary(result: dict) -> str:
             f"| {len(entry['missing_paths'])} "
             f"| {len(entry['unmatched_paths'])} "
             f"| {entry['detail']} |")
-    if result.get('not_in_scope'):
-        lines.append('')
-        lines.append('不在范围（有清单无 thin workflow，看护未上线）：'
-                     + ', '.join(result['not_in_scope']))
     lines.extend([
         '',
         '### 字段说明',
         '',
-        '- `project`：项目名称（对应 `projects/<project>/` 目录）。',
-        '- `status`：对账状态；`success`（无缺失）、`failed`（存在 `missing > 0`）、'
-        '`error`（配置/拉取/扫描路径异常）、`skipped`（未声明有效扫描目标或使用已退役 `directories`/`mixed` 单位）。',
-        '- `scan_repo@ref`：实际扫描的仓库与基准 ref（优先最新 release，无 release 或分离模式回落默认分支）。',
-        '- `scanned`：按 `scan.root` + `scan.include_extensions` 扫描并与 `scan.paths` 合并去重后，再集合扣除 `scan.exclude` 的上游文件数。',
-        '- `recorded`：清单中用于上游对账的去重路径总数（`supported` 中剔除 `source: project` 后的 `path` ∪ `unsupported`，不含 `scan.exclude`）。',
-        '- `supported`：清单 `supported` 字段去重后的条目数（允许同 `path` 不同配置重复，含 `source: project` 本仓条目）。',
-        '- `unsupported`：清单 `unsupported` 字段的条目数（不允许重复）。',
-        '- `missing`：在 `scanned` 中出现、但未在 `supported`（上游路径）和 `unsupported` 中覆盖的文件数（`> 0` 判红，明细见 `result.json` 的 `missing_paths`）。',
-        '- `unmatched`：在 `supported`（上游路径）和 `unsupported` 中出现、但未在 `scanned` 中匹配到文件的条目数（不判红，明细见 `result.json` 的 `unmatched_paths`）。',
-        '- `detail`：`error` 或 `skipped` 的具体原因说明。',
+        '- `scanned`：`scan.root`（按 `include_extensions`）与 `scan.paths` 合并去重并扣除 `scan.exclude` 后的上游文件数。',
+        '- `recorded`：参与上游对账的去重路径数（`supported` 上游条目 ∪ `unsupported`）。',
+        '- `supported`：清单 `supported` 去重条目数（允许同路径多配置，含 `source: project`）。',
+        '- `unsupported`：清单 `unsupported` 条目数。',
+        '- `missing`：`scanned` 中未被 `supported` / `unsupported` 覆盖的文件数（`> 0` 判红，明细见 `missing_paths`）。',
+        '- `unmatched`：`supported` / `unsupported` 中未匹配到 `scanned` 的条目数（不判红，明细见 `unmatched_paths`）。',
     ])
     return '\n'.join(lines) + '\n'
 
@@ -588,8 +579,7 @@ def git_ref() -> str:
 # entry point
 # ---------------------------------------------------------------------------
 
-def build_result(trigger: str, projects: list[dict],
-                 not_in_scope: list[str]) -> dict:
+def build_result(trigger: str, projects: list[dict]) -> dict:
     summary = {status: sum(1 for e in projects if e['status'] == status)
                for status in ('success', 'failed', 'error', 'skipped')}
     return {
@@ -598,7 +588,6 @@ def build_result(trigger: str, projects: list[dict],
         'run_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'workflows_ref': git_ref(),
         'summary': summary,
-        'not_in_scope': not_in_scope,
         'projects': projects,
     }
 
@@ -610,10 +599,6 @@ def run(args: argparse.Namespace) -> int:
     if not thin:
         raise FatalError(f'no workflow under {workflows_dir} calls the engine')
     token = args.token or os.environ.get('GH_TOKEN') or None
-
-    manifest_projects = {p.parent.name for p in
-                         projects_root.glob('*/examples_manifest.yaml')}
-    not_in_scope = sorted(manifest_projects - set(thin))
 
     names = sorted(thin)
     projects: list[dict] = []
@@ -634,7 +619,7 @@ def run(args: argparse.Namespace) -> int:
         projects.append(check_project(name, info, manifest_path, fetcher))
 
     result = build_result(os.environ.get('GITHUB_EVENT_NAME') or 'manual',
-                          projects, not_in_scope)
+                          projects)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n',

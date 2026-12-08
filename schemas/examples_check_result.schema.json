@@ -30,11 +30,6 @@
       "type": "string",
       "description": "Commit SHA of this repository the check ran from."
     },
-    "not_in_scope": {
-      "type": "array",
-      "items": { "type": "string" },
-      "description": "Projects that have an examples_manifest.yaml but no thin workflow calling the engine (guard not brought up); reported in the step summary, not checked."
-    },
     "summary": {
       "type": "object",
       "required": ["success", "failed", "error", "skipped"],

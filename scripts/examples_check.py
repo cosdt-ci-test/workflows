@@ -116,7 +116,7 @@ def _validate_exclude(value) -> list[str]:
         raise ConfigError('scan.exclude must be a list of strings')
     dups = _find_duplicates(exclude)
     if dups:
-        raise ConfigError(f"duplicate entry in scan.exclude: {', '.join(dups)}")
+        raise ConfigError(f"duplicate paths in scan.exclude: {', '.join(dups)}")
     return exclude
 
 
@@ -132,7 +132,7 @@ def _validate_paths(paths) -> list[str]:
             raise ConfigError(f'scan.paths requires a repository-relative file path: {value!r}')
     dups = _find_duplicates(paths)
     if dups:
-        raise ConfigError(f"duplicate entry in scan.paths: {', '.join(dups)}")
+        raise ConfigError(f"duplicate paths in scan.paths: {', '.join(dups)}")
     return paths
 
 
@@ -228,7 +228,7 @@ def load_manifest(path: Path) -> dict:
         raise ConfigError('unsupported must be a list of strings')
     unsup_dups = _find_duplicates(unsupported)
     if unsup_dups:
-        raise ConfigError(f"duplicate entry in unsupported: {', '.join(unsup_dups)}")
+        raise ConfigError(f"duplicate paths in unsupported: {', '.join(unsup_dups)}")
     recorded.extend(unsupported)
     unique_recorded = list(dict.fromkeys(recorded))
     raw_scan = data.get('scan')
@@ -253,15 +253,14 @@ def load_manifest(path: Path) -> dict:
         ('scan.paths and scan.exclude', sorted(paths_norms & excl_norms)),
     ):
         if overlap:
-            raise ConfigError(f"duplicate entry across {label}: {', '.join(overlap)}")
+            raise ConfigError(f"duplicate paths across {label}: {', '.join(overlap)}")
     scan_error = ''
     if config is None:
         unit = scan.get('unit')
         if unit in LEGACY_DIRECTORY_UNITS:
-            scan_error = (
-                f'config: scan.unit={unit} retired. Use scan.include_extensions.')
+            scan_error = f'scan.unit={unit} retired. Use scan.include_extensions.'
         else:
-            scan_error = 'config: invalid scan section'
+            scan_error = 'invalid scan section'
     return {
         'scan_config': config,
         'scan_error': scan_error,
@@ -460,7 +459,7 @@ def check_project(project: str, info: dict, manifest_path: Path,
             raise ConfigError('thin workflow lacks with.upstream_repo')
         manifest = load_manifest(manifest_path)
     except ConfigError as exc:
-        result['detail'] = f'config: {exc}'
+        result['detail'] = str(exc)
         return result
     recorded = manifest['recorded']
     result['recorded_count'] = len(recorded)
@@ -617,7 +616,7 @@ def run(args: argparse.Namespace) -> int:
         if not manifest_path.is_file():
             scan_repo = info.get('examples_repo') or info.get('upstream_repo') or ''
             projects.append(_empty_project_result(
-                name, scan_repo, 'config: examples_manifest.yaml not found'))
+                name, scan_repo, 'examples_manifest.yaml not found'))
             continue
         projects.append(check_project(name, info, manifest_path, fetcher))
 

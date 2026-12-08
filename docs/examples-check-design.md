@@ -21,7 +21,7 @@ examples 看护的现役实现是共享引擎 `examples-template.yml` + `scripts
 
 ### 1.3 设计定性
 
-- 新增一个独立 workflow（`.github/workflows/examples-check.yml`）+ 一个引擎脚本（`scripts/examples_check.py`）+ 一个结果 schema。
+- 新增一个独立 workflow（`.github/workflows/examples-check.yml`）+ 一个引擎脚本（`scripts/examples_check.py`）。
 - `examples_check.py` 自带完整的扫描重放实现，语义规格以本文档 §2.6 为唯一定义（含 `scan.exclude` 消费、`root: ''` 语义）；不依赖、不 import 任何共享扫描模块或 `bootstrap_manifest.py`。
 - 不修改 examples 引擎（`examples-template.yml`、`check_supported_entries.py`）的任何行为。
 
@@ -265,7 +265,7 @@ examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 
 | `unmatched_paths` | 在 `supported`（上游条目）/`unsupported` 中但未在 `scanned` 中匹配到文件的条目（提示，不判红） |
 | `detail` | `failed`（`missing N examples`）或 `error`（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）的具体原因；`success` 为空 |
 
-schema 落盘为 `schemas/examples_check_result.schema.json`（draft-07，与 `result.schema.json` 同风格），CI 内用 check-jsonschema 校验后再上传 artifact。
+`result.json` 随 workflow artifact 上传留存，当前以人工查看 CI Summary 表格与注解对账为主，不再单独维护 JSON Schema 校验文件。
 
 ### 3.2 thin workflow 读模型（单一事实来源 = 实际运行的 yaml）
 
@@ -342,15 +342,6 @@ jobs:
             --output result.json
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Validate result.json
-        if: ${{ !cancelled() }}
-        run: |
-          if [ ! -s result.json ]; then
-            echo "result.json is missing or empty; schema validation failed"
-            exit 1
-          fi
-          python3 -m pip install -q "check-jsonschema==0.38.0"
-          check-jsonschema --schemafile schemas/examples_check_result.schema.json result.json
       - if: always()
         uses: actions/upload-artifact@v6
         with:
@@ -382,7 +373,7 @@ examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` +
 
 - **概念一致性**：全文统一「对账单位 / 上游集 / 记录集 / 扫描仓 / 路径骨架 / 目录简写 / 覆盖」；「对账单位」与既有清单注释（roll、trl）同词。`error` 的四类原因（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）全文同词。
 - **状态完备性**：对账完成 → `failed`（仅 `missing ≠ ∅`）/ `success`（其余情况，含无 `scan` 视作 `units = ∅`）；对账未完成或配置失效 → `error`（四类原因记入 `detail`）。无未分类异常路径。
-- **接口完备性**：§1.2 的 4 条需求分别由 cron（需求 3 的定时）、`fetch_tree` 重试、状态枚举、§2.6 规范化表承接；CLI / workflow / schema / summary 四个交付面互相引用一致。
+- **接口完备性**：§1.2 的 4 条需求分别由 cron（需求 3 的定时）、`fetch_tree` 重试、状态枚举、§2.6 规范化表承接；CLI / workflow / summary 三个交付面互相引用一致。
 - **层次一致性**：不做字段校验（引擎职责）、不跑 example（NPU 职责）、不做 Issue 同步（doc-monitor 职责）；exclude 语义只在 §2.6 定义一处，examples_check 是其唯一 CI 实现（bootstrap 不消费）。
 
 ### 5.2 测试计划（`tests/test_examples_check.py`，unittest 风格）
@@ -446,3 +437,4 @@ examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` +
 | 2026-12-08 | 明确无 `scan` 目标的处理：缺少 `scan`（或无 `root` 且 `paths` 为空，如 `flash-linear-attention`）不报错，当作上游没有可支持 example（`units = []`，跳过抓取，`status: success`）；已退役 `scan.unit`（如 `llama.cpp`）仍判 `error`（`config: ...`）并保留清单统计 | 用户决策：没有 `scan` 不用报错，当作上游没有可支持的 example |
 | 2026-12-08 | 精简配置错误 `detail` 提示：移除 `config: ` 前缀（直接输出具体错误文本），并将 `duplicate entry` 统一改为 `duplicate paths` | 用户要求：无需 `config:` 前缀，`duplicate entry` 改为 `duplicate paths` |
 | 2026-12-08 | 统一 `error` 状态清零规则：所有 `error`（含 `config`、`fetch-failed`、`scan-root-missing`、`scan-path-missing`、已退役 `scan.unit`）均不再统计清单与扫描数量，6 个数值列全部为 `0` | 用户要求：`error` 状态不用统计数量，都为 `0` |
+| 2026-12-08 | 删除 `schemas/examples_check_result.schema.json` 并移除 `.github/workflows/examples-check.yml` 中的 `Validate result.json`（`check-jsonschema`）步骤，`result.json` 仍作为 artifact 上传 | 用户决策：当前为人工对账，不需要单独维护结果 Schema |

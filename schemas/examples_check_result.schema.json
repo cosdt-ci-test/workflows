@@ -116,9 +116,20 @@
           },
           "detail": {
             "type": "string",
-            "description": "Error reason (config, fetch-failed, scan-root-missing, or scan-path-missing). Empty otherwise."
+            "description": "Failure or error reason (missing unit summary for failed; config, fetch-failed, scan-root-missing, or scan-path-missing for error). Empty on success."
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": { "status": { "enum": ["failed", "error"] } },
+              "required": ["status"]
+            },
+            "then": {
+              "properties": { "detail": { "type": "string", "minLength": 1 } }
+            }
+          }
+        ]
       }
     }
   }

@@ -126,7 +126,7 @@ def covered(p, entries):
 - **差集方向**：`missing = [p for p in scanned if not covered(p, recorded)]` 是唯一的判红条件（在 `scanned` 中但未出现在 `supported`/`unsupported` 中）；`unmatched = [r for r in recorded if not matches(r, scanned)]`（在 `supported`/`unsupported` 中但未出现在 `scanned` 中，例如非扫描后缀目录、跨目录或上游已删改条目）只进结果与日志，不判红。`scan.exclude` 已在构建 `scanned` 时于集合层面扣除，不参与 `unmatched` 统计。
 - **目录简写的取舍**：记录条目 `examples/config` 会覆盖上游后续在该目录下新增的文件（roll 正是此意图：共享片段目录整体不登记）。代价是「目录下新文件不再被缺登检查发现」，这是清单作者用目录简写时显式选择的责任边界，可接受。
 - **scan root 消失**（上游删/改名了 scan.root）：扫描重放报错 → 该项目 `error`，detail 注明 `scan-root-missing`。上游可达但结构巨变，需要人看，判红合理。
-- **无 `scan` 段或无扫描目标（如 `flash-linear-attention`）→ 视作上游没有可支持 example（`units = []`，`status = success`）**：当 `scan` 段缺失或既无 `root` 也无非空 `paths` 时，不再报错，直接视作上游无可扫描示例（`scanned = 0`、跳过上游采集），继续对账清单的 `recorded_count`、`supported_count`、`unsupported_count`（若有上游路径登记则进入 `unmatched_paths`），结果判 `success`。仍声明已退役的 `scan.unit: directories/mixed`（如 `llama.cpp`）或声明了 `root` 却缺 `include_extensions` 则判 `error`（直接写明具体原因，不加 `config:` 前缀），且已退役 `scan.unit` 仍保留清单计数统计。
+- **无 `scan` 段或无扫描目标（如 `flash-linear-attention`）→ 视作上游没有可支持 example（`units = []`，`status = success`）**：当 `scan` 段缺失或既无 `root` 也无非空 `paths` 时，不再报错，直接视作上游无可扫描示例（`scanned = 0`、跳过上游采集），继续对账清单的 `recorded_count`、`supported_count`、`unsupported_count`（若有上游路径登记则进入 `unmatched_paths`），结果判 `success`。仍声明已退役的 `scan.unit: directories/mixed`（如 `llama.cpp`）或声明了 `root` 却缺 `include_extensions` 则判 `error`（直接写明具体原因，不加 `config:` 前缀），且全部 `error` 状态不统计数量（各计数字段保持为 `0`）。
 - **只声明 `scan.paths`（如 `ray`）**：`ray` 上游 example 分散在各子目录，清单通过 `scan.paths` 点名 2 个上游 NPU 测试文件；会正常采集上游树、校验 `scan.paths` 存在性、并去重计入 `scanned`（同时保留 14 条 `source: project` 自建用例在 `supported_count` 中）。
 - **fla 类「纯 project 条目」项目**：无 `scan` 段时视作上游无可支持 example（`scanned=0, supported=1, status=success`）；若未来上游出现需要看护的脚本，补声明 `scan` 段即可。
 
@@ -260,7 +260,7 @@ examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 
 | --- | --- |
 | `status` | 枚举 `success / failed / error`（§2.5 表） |
 | `scan_repo` / `target_ref` / `ref_source` / `tree_sha` | 实际扫描的仓库、对账 ref（release tag 或分支名）、ref 解析路径（`release` / `default-branch`）、树 SHA（可追溯性）；未采集时对账 ref 三项为空 |
-| `scanned_count` / `recorded_count` / `supported_count` / `unsupported_count` | 去重后的扫描文件数（已集合扣除 `exclude`）、清单去重上游路径数、清单 `supported` 去重条目数、清单 `unsupported` 去重条目数 |
+| `scanned_count` / `recorded_count` / `supported_count` / `unsupported_count` | 去重后的扫描文件数（已集合扣除 `exclude`）、清单去重上游路径数、清单 `supported` 去重条目数、清单 `unsupported` 去重条目数；`error` 状态下均固定为 `0` |
 | `missing_paths` | 在 `scanned` 中但未出现在 `supported`/`unsupported` 中的路径（判红依据，全量列出） |
 | `unmatched_paths` | 在 `supported`（上游条目）/`unsupported` 中但未在 `scanned` 中匹配到文件的条目（提示，不判红） |
 | `detail` | `failed`（`missing N examples`）或 `error`（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）的具体原因；`success` 为空 |
@@ -445,3 +445,4 @@ examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` +
 | 2026-12-08 | 缺失/空 `scan` 或已退役 `scan.unit` 不再于 `load_manifest()` 直接中断清单计数，继续统计并返回 `recorded_count`、`supported_count`、`unsupported_count` 后再置 `status: error`（`config: ...`）并跳过上游抓取 | 用户要求：没有 `scan` 时不中断后续清单字段统计（避免 `flash-linear-attention`、`llama.cpp` 等显示全 0） |
 | 2026-12-08 | 明确无 `scan` 目标的处理：缺少 `scan`（或无 `root` 且 `paths` 为空，如 `flash-linear-attention`）不报错，当作上游没有可支持 example（`units = []`，跳过抓取，`status: success`）；已退役 `scan.unit`（如 `llama.cpp`）仍判 `error`（`config: ...`）并保留清单统计 | 用户决策：没有 `scan` 不用报错，当作上游没有可支持的 example |
 | 2026-12-08 | 精简配置错误 `detail` 提示：移除 `config: ` 前缀（直接输出具体错误文本），并将 `duplicate entry` 统一改为 `duplicate paths` | 用户要求：无需 `config:` 前缀，`duplicate entry` 改为 `duplicate paths` |
+| 2026-12-08 | 统一 `error` 状态清零规则：所有 `error`（含 `config`、`fetch-failed`、`scan-root-missing`、`scan-path-missing`、已退役 `scan.unit`）均不再统计清单与扫描数量，6 个数值列全部为 `0` | 用户要求：`error` 状态不用统计数量，都为 `0` |

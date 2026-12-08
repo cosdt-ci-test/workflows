@@ -94,6 +94,32 @@ def _normalize_extensions(value) -> tuple[str, ...]:
     return tuple(exts)
 
 
+def _norm_entry(value: str) -> str:
+    return value.rstrip('/') or value
+
+
+def _find_duplicates(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    dups: list[str] = []
+    for item in items:
+        norm = _norm_entry(item)
+        if norm in seen and norm not in dups:
+            dups.append(norm)
+        seen.add(norm)
+    return dups
+
+
+def _validate_exclude(value) -> list[str]:
+    exclude = value or []
+    if not isinstance(exclude, list) or not all(
+            isinstance(item, str) for item in exclude):
+        raise ConfigError('scan.exclude must be a list of strings')
+    dups = _find_duplicates(exclude)
+    if dups:
+        raise ConfigError(f"duplicate entry in scan.exclude: {', '.join(dups)}")
+    return exclude
+
+
 def _validate_paths(paths) -> list[str]:
     if not isinstance(paths, list):
         raise ConfigError('scan.paths must be a list of file paths')
@@ -104,7 +130,10 @@ def _validate_paths(paths) -> list[str]:
         if (not path.parts or path.is_absolute() or '..' in path.parts
                 or path.as_posix() != value or '\\' in value or PureWindowsPath(value).drive):
             raise ConfigError(f'scan.paths requires a repository-relative file path: {value!r}')
-    return list(dict.fromkeys(paths))
+    dups = _find_duplicates(paths)
+    if dups:
+        raise ConfigError(f"duplicate entry in scan.paths: {', '.join(dups)}")
+    return paths
 
 
 def _normalize_roots(value) -> tuple[str, ...]:
@@ -148,10 +177,7 @@ def build_scan_config(scan: dict) -> dict | None:
     if unit != 'files':
         raise ConfigError('scan.unit only supports files. Use scan.include_extensions.')
     paths = _validate_paths(scan.get('paths', []))
-    exclude = scan.get('exclude') or []
-    if not isinstance(exclude, list) or not all(
-            isinstance(item, str) for item in exclude):
-        raise ConfigError('scan.exclude must be a list of strings')
+    exclude = _validate_exclude(scan.get('exclude'))
     if not has_root:
         if not paths:
             return None
@@ -184,6 +210,7 @@ def load_manifest(path: Path) -> dict:
         raise ConfigError('supported must be a list')
     seen_supported: set[str] = set()
     unique_supported_count = 0
+    sup_upstream_paths: list[str] = []
     recorded: list[str] = []
     for entry in supported:
         if not isinstance(entry, dict):
@@ -197,17 +224,34 @@ def load_manifest(path: Path) -> dict:
         path_value = entry.get('path')
         if not isinstance(path_value, str) or not path_value.strip():
             raise ConfigError('supported entries must carry a path')
+        sup_upstream_paths.append(path_value)
         recorded.append(path_value)
     unsupported = data.get('unsupported') or []
     if not isinstance(unsupported, list) or not all(
             isinstance(item, str) for item in unsupported):
         raise ConfigError('unsupported must be a list of strings')
-    unique_unsupported = list(dict.fromkeys(unsupported))
-    recorded.extend(unique_unsupported)
+    unsup_dups = _find_duplicates(unsupported)
+    if unsup_dups:
+        raise ConfigError(f"duplicate entry in unsupported: {', '.join(unsup_dups)}")
+    recorded.extend(unsupported)
     unique_recorded = list(dict.fromkeys(recorded))
     scan = data.get('scan')
     scan = scan if isinstance(scan, dict) else {}
     config = build_scan_config(scan)
+    exclude_list = config['exclude'] if config is not None else _validate_exclude(scan.get('exclude'))
+    paths_list = config['paths'] if config is not None else []
+    sup_norms = {_norm_entry(p) for p in sup_upstream_paths}
+    unsup_norms = {_norm_entry(u) for u in unsupported}
+    excl_norms = {_norm_entry(e) for e in exclude_list}
+    paths_norms = {_norm_entry(p) for p in paths_list}
+    for label, overlap in (
+        ('supported and unsupported', sorted(sup_norms & unsup_norms)),
+        ('supported and scan.exclude', sorted(sup_norms & excl_norms)),
+        ('unsupported and scan.exclude', sorted(unsup_norms & excl_norms)),
+        ('scan.paths and scan.exclude', sorted(paths_norms & excl_norms)),
+    ):
+        if overlap:
+            raise ConfigError(f"duplicate entry across {label}: {', '.join(overlap)}")
     skip_detail = ''
     if config is None:
         unit = scan.get('unit')
@@ -222,7 +266,7 @@ def load_manifest(path: Path) -> dict:
         'skip_detail': skip_detail,
         'recorded': unique_recorded,
         'supported_count': unique_supported_count,
-        'unsupported_count': len(unique_unsupported),
+        'unsupported_count': len(unsupported),
     }
 
 
@@ -489,6 +533,22 @@ def render_summary(result: dict) -> str:
         lines.append('')
         lines.append('不在范围（有清单无 thin workflow，看护未上线）：'
                      + ', '.join(result['not_in_scope']))
+    lines.extend([
+        '',
+        '### 字段说明',
+        '',
+        '- `project`：项目名称（对应 `projects/<project>/` 目录）。',
+        '- `status`：对账状态；`success`（无缺失）、`failed`（存在 `missing > 0`）、'
+        '`error`（配置/拉取/扫描路径异常）、`skipped`（未声明有效扫描目标或使用已退役 `directories`/`mixed` 单位）。',
+        '- `scan_repo@ref`：实际扫描的仓库与基准 ref（优先最新 release，无 release 或分离模式回落默认分支）。',
+        '- `scanned`：按 `scan.root` + `scan.include_extensions` 扫描并与 `scan.paths` 合并去重后，再集合扣除 `scan.exclude` 的上游文件数。',
+        '- `recorded`：清单中用于上游对账的去重路径总数（`supported` 中剔除 `source: project` 后的 `path` ∪ `unsupported`，不含 `scan.exclude`）。',
+        '- `supported`：清单 `supported` 字段去重后的条目数（允许同 `path` 不同配置重复，含 `source: project` 本仓条目）。',
+        '- `unsupported`：清单 `unsupported` 字段的条目数（不允许重复）。',
+        '- `missing`：在 `scanned` 中出现、但未在 `supported`（上游路径）和 `unsupported` 中覆盖的文件数（`> 0` 判红，明细见 `result.json` 的 `missing_paths`）。',
+        '- `unmatched`：在 `supported`（上游路径）和 `unsupported` 中出现、但未在 `scanned` 中匹配到文件的条目数（不判红，明细见 `result.json` 的 `unmatched_paths`）。',
+        '- `detail`：`error` 或 `skipped` 的具体原因说明。',
+    ])
     return '\n'.join(lines) + '\n'
 
 

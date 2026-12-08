@@ -295,7 +295,7 @@ jobs:
 
 | 判定顺序 | 条件 | 状态 |
 | --- | --- | --- |
-| 1 | 清单 YAML 不可解析 / unsupported 或 exclude 含非字符串 / thin workflow 缺 upstream_repo / scan 配置非法（unit、max_depth、include_extensions 等结构性错误，含声明了 root 但 files/mixed 缺 include_extensions） | `error`（config） |
+| 1 | 清单 YAML 不可解析 / unsupported 或 exclude 含非字符串 / `unsupported`、`scan.exclude`、`scan.paths` 内重复或跨 `supported`（上游条目）、`unsupported`、`scan.exclude`、`scan.paths` 重复（仅 `supported` 内部允许同路径多条出现） / thin workflow 缺 upstream_repo / scan 配置非法 | `error`（config） |
 | 2 | 采集 2 次尝试均失败 | `error`（fetch-failed） |
 | 3 | scan 段未声明 `root`（整体缺失或只有 `scan.paths`）——上游无用例或显式选择不覆盖 | `skipped` |
 | 4 | scan root 在扫描仓不存在，或同时声明的 `scan.paths` 指向缺失文件或目录 | `error`（scan-root-missing / scan-path-missing） |
@@ -441,3 +441,4 @@ examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` +
 | 2026-10-08 | 移除 `--report-only` / `report_only` 输入（workflow、CLI、测试、§5.3 上线建议同步）：红绿从第一天起就是机器可读信号，不留逃生门 | 用户决策：不需要 report_only |
 | 2026-10-08 | 移除 `--project` 子集输入（workflow、CLI、测试同步）：全量 30 仓顺序执行仅 1–2 分钟，无需子集运行 | 用户决策：不需要，反正很快 |
 | 2026-12-07 | 改进统计口径与输出字段：① `scanned` 在集合层面扣除 `scan.exclude` 覆盖的文件，并将 `scan.paths`（含仅配 `scan.paths` 无 `scan.root` 的项目如 `ray`）去重后纳入 `scanned` 校验与计数；② `scan.root` 升级支持单路径字符串与多路径列表（同步更新 `bootstrap_manifest.py` `--scan-root` 可重复）；③ 新增去重统计字段 `supported_count` / `unsupported_count`（Summary 对应 `supported` / `unsupported` 列），各计数均去重；④ `missing` 保留为 `scanned` 中未出现在 `supported`/`unsupported` 的文件；⑤ `stale_paths` 更名为 `unmatched_paths`（Summary 列 `unmatched`），仅检查 `supported`/`unsupported` 中未匹配 `scanned` 的条目；⑥ `examples-check.yml` 补全失败时 schema 校验并升级 `upload-artifact@v6` | 用户要求：更直观展示清单覆盖情况，避免非过期条目被误称为 stale，并将显式 `scan.paths` 纳入 `scanned`、支持多目录 `scan.root` |
+| 2026-12-08 | 明确重复条目规则并在 Summary 表下方增加字段说明：① 允许同一个 `path` 在 `supported` 中出现多条（如不同参数配置），但禁止 `unsupported` / `scan.exclude` / `scan.paths` 内重复以及 `supported`（上游条目）/ `unsupported` / `scan.exclude`（及 `scan.paths` ∩ `scan.exclude`）跨字段重复，违者判 `error (config)`；② 保持所有字段含义不变，在 Step Summary 表格下方自动附带各字段含义说明 | 用户决策：仅允许 `supported` 内重复，以 `missing` 和 `unmatched` 作为核心对账观察字段，并在表格下方展示字段含义解释 |

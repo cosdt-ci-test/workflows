@@ -21,6 +21,9 @@ checkout_source() {
 }
 
 case "$PROJECT" in
+  twinkle)
+    checkout_source /tmp/twinkle-test/twinkle main https://github.com/modelscope/twinkle.git
+    ;;
   tilelang-ascend)
     checkout_source /tmp/tilelang-source TileLang-ascend-v0.1.2.000-release https://github.com/tile-ai/tilelang-ascend.git
     mkdir -p /tmp/doc-test-inputs/examples/gemm

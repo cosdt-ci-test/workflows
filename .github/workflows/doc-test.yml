@@ -3,25 +3,14 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: All projects or one project
-        type: choice
+        description: all, a doc-test project, or a route such as ms-swift-pip
+        type: string
         required: true
         default: all
-        options:
-          - all
-          - twinkle
-          - tilelang-ascend
-          - tensorflow
-          - xla-npu
-          - cache-dit
-          - xllm
-          - ms-swift
-          - ms-swift-pip
-          - ms-swift-image
-          - areal
-          - ktransformers
-          - slime
-          - slime-docker
+      slime_image:
+        description: Optional prebuilt A3 image to also run Slime Docker with all or slime
+        type: string
+        required: false
       image:
         description: Single route image override (required for slime-docker)
         type: string
@@ -31,36 +20,65 @@ permissions:
   contents: read
 
 jobs:
-  twinkle:
-    if: inputs.target == 'twinkle' || (inputs.target == 'all' && inputs.image == '')
-    uses: ./.github/workflows/doc-test-twinkle.yml
-    with:
-      image: ${{ inputs.image }}
-
-  plan:
-    if: inputs.target != 'twinkle'
-    runs-on: ubuntu-latest
+  doc-monitor:
     outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
+      matrix: ${{ steps.routes.outputs.matrix }}
+    name: doc-monitor
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: doc-monitor-${{ github.ref }}
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - id: select
+      - id: routes
+        name: Select documentation and verification routes
         env:
           TARGET: ${{ inputs.target }}
           IMAGE: ${{ inputs.image }}
+          SLIME_IMAGE: ${{ inputs.slime_image }}
         run: python3 doc-test/plan.py
+      - name: Restore previous snapshots for this branch
+        id: restore
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=doc-snapshots&per_page=100" |
+            jq -r '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == env.GITHUB_REF_NAME and (.workflow_run.id | tostring) != env.GITHUB_RUN_ID)] | max_by(.created_at) | .workflow_run.id // empty')
+          if [[ -n "$previous" ]]; then
+            gh run download "$previous" -n doc-snapshots -D doc-snapshots
+          fi
+      - name: Compare upstream documents
+        continue-on-error: true
+        run: python3 doc-test/plan.py --monitor
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: doc-monitor-${{ github.run_attempt }}
+          path: doc-results/
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: steps.restore.outcome == 'success'
+        with:
+          name: doc-snapshots
+          path: doc-snapshots/
+          overwrite: true
+          retention-days: 90
 
   verify:
-    needs: plan
+    needs: doc-monitor
+    if: ${{ !cancelled() && needs.doc-monitor.outputs.matrix != '' }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.doc-monitor.outputs.matrix) }}
     name: ${{ matrix.project }} (${{ matrix.mode }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
-    concurrency: doc-test-${{ matrix.project }}
+    concurrency: doc-test-${{ matrix.project }}-${{ matrix.mode }}
     container:
       image: ${{ matrix.image }}
       options: >-

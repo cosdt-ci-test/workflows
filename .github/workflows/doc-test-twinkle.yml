@@ -1,19 +1,19 @@
 # Migrated doc-test pilot: Twinkle Ascend quick start, pip route.
 # Runs entirely inside the ARC job container (no DinD, no kubectl).
-# The container options mirror the docker run flags used in TTFHW;
-# docker-only flags are included on purpose - if the hook rejects one,
-# container creation fails naming the flag, then drop it and re-run.
+# Probe run 49273540280 (2026-12-14) established what the hook honors:
+#   - devices come from the cluster device-plugin, NOT our --device list
+#     (asked davinci0, got davinci3): pick ASCEND_RT_VISIBLE_DEVICES at
+#     runtime from the actual /dev/davinci[0-9]* nodes, like TTFHW's
+#     start_container.sh does.
+#   - --privileged / --cap-add / --ulimit are silently dropped (default
+#     Docker cap set, no SYS_ADMIN; memlock 64MiB, stack 8MiB).
+#   - --network=host is dropped: the job runs in the pod netns.
+#   - shm 16G, driver/npu-smi mounts and the SFS-Turbo cache bind work.
+# The dropped flags stay listed for now; they are harmless no-ops and
+# twinkle only needs the device nodes, driver mounts and cache.
 name: doc-test twinkle (migrated)
 
 on:
-  # One-time registration push, shared with doc-test-resource-probe.yml.
-  # The verify job below skips push events, so the first push only runs
-  # the probe; remove this trigger once the workflow is registered.
-  push:
-    branches: [feat/doc-test]
-    paths:
-      - .github/workflows/doc-test-resource-probe.yml
-      - .github/workflows/doc-test-twinkle.yml
   workflow_dispatch:
 
 permissions:
@@ -25,9 +25,6 @@ concurrency:
 
 jobs:
   verify:
-    # Registration pushes only register the workflow; the pilot itself
-    # runs on manual dispatch after the resource probe passes.
-    if: github.event_name == 'workflow_dispatch'
     name: verify (pip)
     runs-on: linux-aarch64-a2-1
     timeout-minutes: 60
@@ -51,11 +48,31 @@ jobs:
       PIP_INDEX_URL: https://mirrors.huaweicloud.com/repository/pypi/simple
       PIP_DEFAULT_TIMEOUT: "90"
       PIP_RETRIES: "5"
-      ASCEND_RT_VISIBLE_DEVICES: "0"
     defaults:
       run:
         shell: bash
     steps:
+      - name: Detect plugin-assigned NPU
+        run: |
+          set -euo pipefail
+          ids=""
+          for device in /dev/davinci[0-9]*; do
+            [ -c "$device" ] || continue
+            ids="$ids,${device#/dev/davinci}"
+          done
+          ids="${ids#,}"
+          if [ -z "$ids" ]; then
+            echo "No NPU device nodes were injected into the job container" >&2
+            exit 1
+          fi
+          count=$(printf '%s\n' "$ids" | tr ',' '\n' | wc -l)
+          if [ "$count" -ne 1 ]; then
+            echo "Expected exactly 1 assigned NPU, got: $ids" >&2
+            exit 1
+          fi
+          echo "ASCEND_RT_VISIBLE_DEVICES=$ids" >> "$GITHUB_ENV"
+          echo "Assigned NPU physical id: $ids"
+
       - name: Checkout Twinkle upstream
         id: source
         run: |

@@ -1,17 +1,12 @@
 # Probe what the ARC job container actually gives us, so the doc-test
 # migration can size caches, shm and NPU requests from facts.
-# Manual dispatch after a one-time registration push (see on.push).
+# Manual only. First run 49273540280 (2026-12-14, a2-1): root with the
+# default Docker cap set (privileged/cap-add/ulimit dropped), seccomp
+# off, shm 16G, pod netns, plugin-assigned /dev/davinci3 (910B4, 32G
+# HBM), /tmp on a 21T overlay, /root/.cache on the SFS-Turbo share.
 name: doc-test resource probe
 
 on:
-  # One-time registration push: GitHub rejects workflow_dispatch for a
-  # workflow it has never seen on any run. Remove this push trigger
-  # after the first run; everything later goes through workflow_dispatch.
-  push:
-    branches: [feat/doc-test]
-    paths:
-      - .github/workflows/doc-test-resource-probe.yml
-      - .github/workflows/doc-test-twinkle.yml
   workflow_dispatch:
     inputs:
       runner:
@@ -30,7 +25,7 @@ permissions:
 
 jobs:
   probe:
-    runs-on: ${{ inputs.runner || 'linux-aarch64-a2-1' }}
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
     container:
       image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.1-910b-ubuntu22.04-py3.11
@@ -97,7 +92,7 @@ jobs:
       - name: Summary
         if: always()
         run: |
-          echo "Probe finished on ${{ inputs.runner || 'linux-aarch64-a2-1' }}. Read the sections above:"
+          echo "Probe finished on ${{ inputs.runner }}. Read the sections above:"
           echo "  capabilities/seccomp/ulimits -> which docker-only options were accepted"
           echo "  df /dev/shm                  -> whether --shm-size is honored"
           echo "  npu-smi                      -> card model and HBM per die"

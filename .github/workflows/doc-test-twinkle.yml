@@ -1,0 +1,158 @@
+# Migrated doc-test pilot: Twinkle Ascend quick start, pip route.
+# Runs entirely inside the ARC job container (no DinD, no kubectl).
+# The container options mirror the docker run flags used in TTFHW;
+# docker-only flags are included on purpose - if the hook rejects one,
+# container creation fails naming the flag, then drop it and re-run.
+name: doc-test twinkle (migrated)
+
+on:
+  # One-time registration push, shared with doc-test-resource-probe.yml.
+  # The verify job below skips push events, so the first push only runs
+  # the probe; remove this trigger once the workflow is registered.
+  push:
+    branches: [feat/doc-test]
+    paths:
+      - .github/workflows/doc-test-resource-probe.yml
+      - .github/workflows/doc-test-twinkle.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: doc-test-twinkle-migrated
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    # Registration pushes only register the workflow; the pilot itself
+    # runs on manual dispatch after the resource probe passes.
+    if: github.event_name == 'workflow_dispatch'
+    name: verify (pip)
+    runs-on: linux-aarch64-a2-1
+    timeout-minutes: 60
+    container:
+      image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.1-910b-ubuntu22.04-py3.11
+      options: >-
+        --privileged --shm-size=16g --ipc=host --network=host
+        --security-opt seccomp=unconfined
+        --ulimit memlock=-1 --ulimit stack=67108864
+        --cap-add=SYS_PTRACE
+        --device=/dev/davinci0
+        --device=/dev/davinci_manager
+        --device=/dev/devmm_svm
+        --device=/dev/hisi_hdc
+        --volume=/usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+        --volume=/usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro
+        --volume=/usr/local/dcmi:/usr/local/dcmi:ro
+        --volume=/etc/ascend_install.info:/etc/ascend_install.info:ro
+        --volume=/data/ci-cache/doc-test/twinkle:/root/.cache
+    env:
+      PIP_INDEX_URL: https://mirrors.huaweicloud.com/repository/pypi/simple
+      PIP_DEFAULT_TIMEOUT: "90"
+      PIP_RETRIES: "5"
+      ASCEND_RT_VISIBLE_DEVICES: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout Twinkle upstream
+        id: source
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/twinkle-test && cd /tmp/twinkle-test
+          for attempt in 1 2 3; do
+            if git clone --depth 1 https://github.com/modelscope/twinkle.git; then break; fi
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((5 * attempt))
+          done
+          cd twinkle && git rev-parse HEAD | tee /tmp/twinkle-commit.txt
+
+      - name: Install PyTorch, torch_npu and Twinkle
+        id: install
+        run: |
+          set -euo pipefail
+          cd /tmp/twinkle-test
+          printf 'torch==2.7.1\ntorch_npu==2.7.1\n' > torch-versions.txt
+          export PIP_CONSTRAINT="$PWD/torch-versions.txt"
+          python3 --version
+          pip install torch==2.7.1 torch_npu==2.7.1
+          cd twinkle
+          pip install -e ".[transformers,ray]"
+
+      - name: NPU tensor addition and numeric check
+        id: npu
+        run: |
+          set -euo pipefail
+          source /usr/local/Ascend/ascend-toolkit/set_env.sh
+          export PATH="/usr/local/sbin:$PATH"
+          npu-smi info
+          cd /tmp/twinkle-test/twinkle
+          python3 - <<'PY' | tee /tmp/npu-check.log
+          import os
+          import torch
+          import torch_npu
+          import twinkle
+          import transformers
+          import ray
+
+          print("Twinkle:", twinkle.__file__)
+          print("PyTorch version:", torch.__version__)
+          print("torch_npu version:", torch_npu.__version__)
+          print("NPU available:", torch.npu.is_available())
+          print("NPU device count:", torch.npu.device_count())
+          if not torch.npu.is_available() or torch.npu.device_count() != 1:
+              raise RuntimeError("Expected exactly one visible NPU")
+          print("Current NPU device:", torch.npu.current_device())
+          print("NPU device name:", torch.npu.get_device_name(0))
+          x = torch.randn(3, 3).npu()
+          y = torch.randn(3, 3).npu()
+          z = x + y
+          if z.device.type != "npu":
+              raise RuntimeError(f"Unexpected output device: {z.device}")
+          torch.testing.assert_close(z.cpu(), x.cpu() + y.cpu())
+          print("NPU computation test passed:", z.shape, z.device)
+          PY
+
+      - name: Write result and upload evidence
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/doc-test-logs
+          cp /tmp/npu-check.log /tmp/doc-test-logs/ 2>/dev/null || true
+          cp /tmp/twinkle-commit.txt /tmp/doc-test-logs/ 2>/dev/null || true
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          outcomes = {
+              "source": os.environ.get("SOURCE_OUTCOME", "unknown"),
+              "install": os.environ.get("INSTALL_OUTCOME", "unknown"),
+              "npu": os.environ.get("NPU_OUTCOME", "unknown"),
+          }
+          ok = all(v == "success" for v in outcomes.values())
+          result = {
+              "project": "twinkle",
+              "route": "pip",
+              "runtime": "arc-job-container",
+              "overall_status": "PASS" if ok else "FAIL",
+              "steps": [{"name": k, "status": "PASS" if v == "success" else "FAIL"} for k, v in outcomes.items()],
+          }
+          commit = Path("/tmp/twinkle-commit.txt")
+          if commit.exists():
+              result["twinkle_commit"] = commit.read_text().strip()
+          Path("/tmp/doc-test-logs/result.json").write_text(json.dumps(result, indent=2) + "\n")
+          print(json.dumps(result, indent=2))
+          PY
+        env:
+          SOURCE_OUTCOME: ${{ steps.source.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          NPU_OUTCOME: ${{ steps.npu.outcome }}
+
+      - name: Upload verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twinkle-migrated-logs-${{ github.run_id }}
+          path: /tmp/doc-test-logs
+          if-no-files-found: warn
+          retention-days: 14

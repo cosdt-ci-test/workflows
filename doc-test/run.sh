@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 set -eo pipefail
 mkdir -p "$POD_LOG_DIR"
+df -h /root/.cache
+python3 -m pip cache dir || true
 export PATH="/usr/local/sbin:$PATH"
 export NO_PROXY="localhost,127.0.0.1,${NO_PROXY:-}"
 export no_proxy="$NO_PROXY"
 npu-smi info | tee "$POD_LOG_DIR/npu-smi.log"
-# ARC assigns physical devices. Leave CANN runtime enumeration alone.
-shopt -s nullglob
-devices=(/dev/davinci[0-9]*)
-echo "Assigned devices: ${devices[*]}"
-if (( ${#devices[@]} != ALLOCATED_NPU_COUNT )); then
-  echo "Expected $ALLOCATED_NPU_COUNT NPU devices" >&2
-  exit 1
+# A3 boards can expose multiple dies. Pin single-device examples by logical ID.
+echo "Runner devices: $REQUESTED_NPU_COUNT, example devices: $ALLOCATED_NPU_COUNT"
+if (( ALLOCATED_NPU_COUNT == 1 && REQUESTED_NPU_COUNT > 1 )); then
+  export ASCEND_RT_VISIBLE_DEVICES=0
 fi
 
 checkout_source() {

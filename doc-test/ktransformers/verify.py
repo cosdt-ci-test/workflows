@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Verify DeepSeek-V4-Flash with CPU expert offload on a single Ascend 910B."""
+"""Verify DeepSeek-V4-Flash with CPU expert offload on a single Ascend A3 die."""
 
 from collections import deque
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -18,8 +17,6 @@ TOOLS = WORK / "ktransformers/kt-kernel/tools/ascend_dsv4"
 W8A8_ID = "sgl-npu/DeepSeek-V4-Flash-W8A8"
 GGUF_ID = "kmon03f/DeepSeek-V4-Flash-KT-MXFP4-CPU-Experts"
 BASE_URL = "http://127.0.0.1:18080"
-HBM_LINE = re.compile(r"^\|\s*\d+\s*\|\s*[0-9a-fA-F:.]+\s*\|.*?(\d+)\s*/\s*(\d+)\s*\|\s*$")
-
 PREPARE = r"""
 set -eo pipefail
 df -h / "$DSV4_WORKSPACE/apt-archives" "$DSV4_WORKSPACE"
@@ -52,14 +49,15 @@ def download(repo, destination, **options):
     for attempt in range(1, 4):
         print(f"Downloading {repo}, attempt {attempt}/3")
         try:
-            snapshot_download(repo, local_dir=str(destination), **options)
-            return
+            snapshot = snapshot_download(repo, **options)
+            break
         except Exception as error:
             if attempt == 3:
                 raise
             delay = 30 * attempt
             print(f"{repo}: {error}. Retrying in {delay}s")
             time.sleep(delay)
+    destination.symlink_to(Path(snapshot).resolve(), target_is_directory=True)
 
 
 root = Path(os.environ["DSV4_MODEL_ROOT"])
@@ -126,22 +124,30 @@ def record(result, name, started, passed, detail):
 
 def check_card(result):
     started = time.monotonic()
-    assigned = os.environ.get("ASCEND_VISIBLE_DEVICES") or os.environ.get("NPU_VISIBLE_DEVICES")
-    probe = subprocess.run(["npu-smi", "info"], capture_output=True, text=True, timeout=30)
-    (LOG_DIR / "npu-smi.log").write_text(probe.stdout + probe.stderr, encoding="utf-8")
-    device = None
-    if probe.returncode == 0 and os.environ.get("ALLOCATED_NPU_COUNT") == "1" and assigned and assigned.isdigit():
-        rows = probe.stdout.splitlines()
-        for head, tail in zip(rows, rows[1:]):
-            card = re.match(r"^\|\s*(\d+)\s+(910B\d+)\s*\|", head)
-            memory = HBM_LINE.match(tail)
-            if card and card[1] == assigned and memory and int(memory[2]) >= 32768:
-                device = assigned
-                result["meta"].update(npu_model=card[2], hbm_mib=int(memory[2]), npu_device=device)
-                break
-    record(result, "检查单张 910B (HBM >= 32 GiB)", started, device is not None,
-           f"分配设备 {assigned!r}，详见 npu-smi.log")
-    return device
+    # Request the larger host for CPU experts. The upstream server uses one die.
+    for limit in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        if Path(limit).is_file():
+            value = Path(limit).read_text().strip()
+            result["meta"]["host_memory_limit_bytes"] = value
+            print(f"Container RAM limit (bytes): {value}", flush=True)
+            break
+    # Query the logical die used by serve.sh, not the physical board count.
+    import torch
+    import torch_npu  # noqa: F401
+
+    if not torch.npu.is_available() or torch.npu.device_count() != 1:
+        record(result, "Check A3 device", started, False, "Expected one visible NPU")
+        return False
+    name = torch.npu.get_device_name(0)
+    free, total = torch.npu.mem_get_info(0)
+    mib = 1024**2
+    result["meta"].update(npu_model=name, hbm_mib=total // mib, free_hbm_mib=free // mib,
+                          runtime_device=0, soc="ascend910_93")
+    # The upstream A3 example reports about 61 GiB usable per die.
+    ok = total >= 60 * 1024**3
+    record(result, "Check A3 HBM before downloading weights", started, ok,
+           f"{name}: {free // mib}/{total // mib} MiB free")
+    return ok
 
 
 def runtime_model_view(models):
@@ -219,20 +225,24 @@ def main():
         "project": "ktransformers", "doc_url": os.environ.get("DOC_URL", ""),
         "overall_status": "FAIL", "steps": [], "infer_preview": "",
         "meta": {"model_id": model, "w8a8_id": W8A8_ID, "gguf_id": GGUF_ID,
-                 "resident_experts": 8, "context_length": 8192},
+                 "resident_experts": 32, "context_length": 65536, "chunked_prefill_size": 32768},
     }
     try:
-        device = check_card(result)
-        if device is None:
+        if not check_card(result):
             return 1
         WORK.mkdir(parents=True, exist_ok=True)
         (WORK / "apt-archives/partial").mkdir(parents=True, exist_ok=True)
+        # Avoid downloading weights into the container if ARC missed the mount.
+        cache = Path("/root/.cache")
+        mounts = Path("/proc/self/mountinfo").read_text().splitlines()
+        if not any(line.split()[4] == str(cache) for line in mounts):
+            raise RuntimeError("Missing shared cache mount at /root/.cache")
+        # Local links preserve the upstream layout without copying ModelScope weights.
         models = WORK / "models"
         models.mkdir(parents=True, exist_ok=True)
-        free_gib = shutil.disk_usage(models).free // 1024**3
-        print(f"Model storage: {models} (Pod container overlay, {free_gib} GiB filesystem free)", flush=True)
-        result["meta"].update(weights_path=str(models), weights_storage="container overlay",
-                              workspace_free_gib=free_gib)
+        free_gib = shutil.disk_usage(cache).free // 1024**3
+        print(f"Shared cache: {cache} ({free_gib} GiB free)", flush=True)
+        result["meta"]["cache_free_gib"] = free_gib
         tmp = WORK / "tmp"
         tmp.mkdir(exist_ok=True)
         # Any non-root subprocess (apt's _apt user, builds, serve.sh) needs a writable TMPDIR.
@@ -242,12 +252,11 @@ def main():
             print(f"WARNING: chmod 1777 {tmp} failed: {error}", flush=True)
         env = dict(os.environ, DSV4_WORKSPACE=str(WORK), DSV4_MODEL_ROOT=str(models),
                    DSV4_GGUF_DIR=str(models / "gguf"), DSV4_LOG_DIR=str(LOG_DIR),
-                   TMPDIR=str(tmp), PIP_CACHE_DIR="/root/.cache/pip",
+                   TMPDIR=str(tmp),
                    PIP_RETRIES="5", PIP_DEFAULT_TIMEOUT="90",
-                   MODELSCOPE_CACHE=str(WORK / "modelscope-cache"),
-                   DSV4_SOC="ascend910b", DSV4_NPU_DEVICE_ID="0", DSV4_HOST="127.0.0.1",
-                   DSV4_PORT="18080", DSV4_NUM_GPU_EXPERTS="8", DSV4_CONTEXT_LENGTH="8192",
-                   DSV4_CHUNKED_PREFILL_SIZE="512", DSV4_MEM_FRACTION="0.81",
+                   DSV4_SOC="ascend910_93", DSV4_NPU_DEVICE_ID="0", DSV4_HOST="127.0.0.1",
+                   DSV4_PORT="18080", DSV4_NUM_GPU_EXPERTS="32", DSV4_CONTEXT_LENGTH="65536",
+                   DSV4_CHUNKED_PREFILL_SIZE="32768", DSV4_MEM_FRACTION="0.81",
                    DSV4_PREFILL_STREAM="0", GGUF_ID=GGUF_ID, W8A8_ID=W8A8_ID,
                    PIP_INDEX_URL="https://mirrors.huaweicloud.com/repository/pypi/simple")
         git_env = dict(env, GIT_TERMINAL_PROMPT="0")
@@ -255,6 +264,8 @@ def main():
             return 1
         if not run_step(result, "下载 W8A8 和社区 GGUF 并校验", "download.log", ["bash", "-c", DOWNLOAD], 10800, env):
             return 1
+        result["meta"]["weights_path"] = str((models / "DeepSeek-V4-Flash-W8A8").resolve())
+        result["meta"]["gguf_path"] = str((models / "gguf").resolve())
         env["DSV4_MODEL_PATH"] = str(runtime_model_view(models))
         git_env["DSV4_MODEL_PATH"] = env["DSV4_MODEL_PATH"]
         if not run_step(result, "编译依赖并预检", "setup.log",

@@ -26,7 +26,7 @@ if [ -f "$CANN_INSTALL_PATH/nnal/atb/set_env.sh" ]; then
   source "$CANN_INSTALL_PATH/nnal/atb/set_env.sh"
 fi
 """
-A2_INSTALL = "set +x\n" + CANN_ENV + r"""
+A3_INSTALL = "set +x\n" + CANN_ENV + r"""
 set +x
 set -eo pipefail
 export PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple
@@ -60,14 +60,15 @@ bash "$installer" -b -p /workspace/miniforge
 source /workspace/miniforge/etc/profile.d/conda.sh
 conda create -y -n slime-ascend python=3.12 pip
 conda activate slime-ascend
-python3 -u "$1" adapt-a2-install
-bash scripts/quick_install.ttfhw-a2.sh
+python3 -u "$1" adapt-a3-install
+bash scripts/quick_install.ci-a3.sh
 """
-CACHE = "/root/.cache/slime"
-MODEL_DIR = f"{CACHE}/Qwen3-8B"
+CACHE = "/root/.cache/torch-dist"
+INPUTS = "/tmp/doc-test-inputs"
+MODEL_DIR = f"{INPUTS}/Qwen3-8B"
 SAVE_DIR = "/tmp/slime-qwen3-8b-checkpoints"
-DATA_DIR = f"{CACHE}/dapo-math-17k"
-EVAL_DIR = f"{CACHE}/aime-2024"
+DATA_DIR = f"{INPUTS}/dapo-math-17k"
+EVAL_DIR = f"{INPUTS}/aime-2024"
 ROLLOUTS = int(os.environ.get("MAX_ROLLOUTS", "2"))
 ENV_TIMEOUT = 600
 MODEL_TIMEOUT = 5400
@@ -97,13 +98,22 @@ test -d /workspace/sglang
 DOWNLOAD = r"""
 set -euo pipefail
 export HF_ENDPOINT=https://hf-mirror.com
-if ! command -v hf >/dev/null 2>&1; then
-  hf() { huggingface-cli "$@"; }
-fi
 mkdir -p __CACHE__
-hf download __MODEL_ID__ --local-dir __MODEL_DIR__
-hf download --repo-type dataset zhuzilin/dapo-math-17k --local-dir __DATA_DIR__
-hf download --repo-type dataset zhuzilin/aime-2024 --local-dir __EVAL_DIR__
+python3 - <<'PY'
+from pathlib import Path
+from huggingface_hub import snapshot_download
+
+for repo, kind, link in [
+    ("__MODEL_ID__", "model", "__MODEL_DIR__"),
+    ("zhuzilin/dapo-math-17k", "dataset", "__DATA_DIR__"),
+    ("zhuzilin/aime-2024", "dataset", "__EVAL_DIR__"),
+]:
+    snapshot = snapshot_download(repo_id=repo, repo_type=kind)
+    path = Path(link)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(Path(snapshot).resolve(), target_is_directory=True)
+    print(f"{repo} -> {snapshot}")
+PY
 test -s __DATA_DIR__/dapo-math-17k.jsonl
 test -s __EVAL_DIR__/aime-2024.jsonl
 """
@@ -177,11 +187,11 @@ ray job submit --address="http://127.0.0.1:8265" \
   --rollout-shuffle \
   --rm-type math \
   --num-rollout __ROLLOUTS__ \
-  --rollout-batch-size 8 \
+  --rollout-batch-size 16 \
   --n-samples-per-prompt 8 \
-  --rollout-max-response-len 1024 \
+  --rollout-max-response-len 4096 \
   --rollout-temperature 0.8 \
-  --global-batch-size 64 \
+  --global-batch-size 128 \
   --balance-data \
   --eval-interval 20 \
   --eval-prompt-data aime __EVAL_DIR__/aime-2024.jsonl \
@@ -296,7 +306,7 @@ def render(template, cards):
         template.replace("__CACHE__", CACHE)
         .replace("__MODEL_ID__", MODEL_ID)
         .replace("__MODEL_DIR__", MODEL_DIR)
-        .replace("__TORCH_DIST__", f"{CACHE}/Qwen3-8B_torch_dist_a2_{os.environ['SLIME_ASCEND_COMMIT']}_{cards}npu")
+        .replace("__TORCH_DIST__", f"{CACHE}/Qwen3-8B_torch_dist_a3_{os.environ['SLIME_ASCEND_COMMIT']}_{cards}npu")
         .replace("__SAVE_DIR__", SAVE_DIR)
         .replace("__DATA_DIR__", DATA_DIR)
         .replace("__EVAL_DIR__", EVAL_DIR)
@@ -392,9 +402,8 @@ export PATH="$CARGO_HOME/bin:$PATH"
     return start + cargo_setup + retry.replace("__RUST_VERSION__", command[1]) + install_slime
 
 
-def adapt_a2_install():
+def adapt_a3_install():
     root = Path("/workspace/slime-ascend")
-    dockerfile = (root / "docker/Dockerfile.a2.ubuntu22.04.cann910.latest").read_text(encoding="utf-8")
     install = (root / "scripts/quick_install.sh").read_text(encoding="utf-8")
     install = route_pytorch_dependencies(install)
     atb_source = "source /usr/local/Ascend/nnal/atb/set_env.sh"
@@ -402,7 +411,7 @@ def adapt_a2_install():
         raise SystemExit("Review the upstream Slime ATB initialization.")
     # The CANN 9.1 ATB script can read an unset ZSH_VERSION under Bash.
     install = install.replace(atb_source, f"set +u\n{atb_source}\nset -u")
-    # Match the A2 Dockerfile: build TE against the active torch/torch_npu
+    # Build TE against the active torch/torch_npu
     # environment and remove the other OpenCV wheel before reinstalling Triton.
     install, te_count = re.subn(
         r"(cd TransformerEngineNPU/\ngit checkout [^\n]+\npip install -e \.)(?: --no-build-isolation)?(?=\n)",
@@ -417,30 +426,18 @@ def adapt_a2_install():
         "pip uninstall -y triton triton-ascend opencv-python",
         1,
     )
-    bundle_pattern = (
-        r'https://github\.com/sgl-project/sgl-kernel-npu/releases/download/'
-        r'[^\s"]+/sgl-kernel-npu-[^\s"]+-{device}-aarch64\.zip'
-    )
-    a2_bundle = re.search(bundle_pattern.format(device="910b"), dockerfile)
-    a3_bundle = re.search(bundle_pattern.format(device="a3"), install)
-    a2_sum = re.search(r'([a-f0-9]{64})\s+sgl-kernel-npu-910b\.zip', dockerfile)
-    a3_sum = re.search(r'([a-f0-9]{64})\s+sgl-kernel-npu-a3\.zip', install)
-    if not all((a2_bundle, a3_bundle, a2_sum, a3_sum)):
-        raise SystemExit("Upstream changed the NPU bundle layout. Review quick_install.sh and the A2 Dockerfile.")
-    install = install.replace(a3_bundle[0], a2_bundle[0]).replace(a3_sum[0], a2_sum[0])
-    install = install.replace("sgl-kernel-npu-a3.zip", "sgl-kernel-npu-910b.zip")
+    # Keep the upstream A3 kernel URL and its checksum together.
     upstream_installer = root / "scripts/install_slime.sh"
-    adapted_installer = upstream_installer.with_name("install_slime.ttfhw.sh")
+    adapted_installer = upstream_installer.with_name("install_slime.ci.sh")
     adapted_installer.write_text(adapt_rust_installer(upstream_installer.read_text(encoding="utf-8")), encoding="utf-8")
-    install = install.replace("/scripts/install_slime.sh", "/scripts/install_slime.ttfhw.sh")
-    (root / "scripts/quick_install.ttfhw-a2.sh").write_text(install, encoding="utf-8")
-    print(f"Using the A2 Dockerfile's kernel bundle {a2_bundle[0]} ({a2_sum[1]})")
+    install = install.replace("/scripts/install_slime.sh", "/scripts/install_slime.ci.sh")
+    (root / "scripts/quick_install.ci-a3.sh").write_text(install, encoding="utf-8")
 
 
 def prepare(steps, meta, cann):
     if INSTALL_MODE == "pip":
         rc = run_step(
-            steps, "运行官方本地安装脚本（A2）", ["bash", "-c", A2_INSTALL, "install", __file__],
+            steps, "运行官方本地安装脚本（A3）", ["bash", "-c", A3_INSTALL, "install", __file__],
             "install.log", 10800, "quick_install.sh 安装完成",
         )
         if rc:
@@ -508,8 +505,8 @@ def verify(steps, meta, cann):
 
 
 def main():
-    if sys.argv[1:] == ["adapt-a2-install"]:
-        adapt_a2_install()
+    if sys.argv[1:] == ["adapt-a3-install"]:
+        adapt_a3_install()
         return 0
     if sys.argv[1:] == ["probe-npu"]:
         probe_npu()

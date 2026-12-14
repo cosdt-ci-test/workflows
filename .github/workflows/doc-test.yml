@@ -1,21 +1,15 @@
 name: Upstream doc tests
 on:
-  # Register the new entry on the feature branch without allocating NPUs.
-  push:
-    branches: [feat/doc-test]
-    paths: [.github/workflows/doc-test.yml]
   workflow_dispatch:
     inputs:
       target:
-        description: Batch or individual project
+        description: All projects or one project
         type: choice
         required: true
-        default: batch-1
+        default: all
         options:
-          - batch-1
-          - batch-2
-          - batch-3
-          - batch-4
+          - all
+          - twinkle
           - tilelang-ascend
           - tensorflow
           - xla-npu
@@ -37,8 +31,14 @@ permissions:
   contents: read
 
 jobs:
+  twinkle:
+    if: inputs.target == 'twinkle' || (inputs.target == 'all' && inputs.image == '')
+    uses: ./.github/workflows/doc-test-twinkle.yml
+    with:
+      image: ${{ inputs.image }}
+
   plan:
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.target != 'twinkle'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
@@ -56,7 +56,6 @@ jobs:
     needs: plan
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     name: ${{ matrix.project }} (${{ matrix.mode }})
     runs-on: ${{ matrix.runner }}
@@ -73,12 +72,12 @@ jobs:
         --volume=/usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro
         --volume=/usr/local/dcmi:/usr/local/dcmi:ro
         --volume=/etc/ascend_install.info:/etc/ascend_install.info:ro
-        --volume=/data/ci-cache/doc-test/${{ matrix.project }}:/root/.cache
+        --volume=/data/ci-cache/doc-test:/root/.cache
     env:
       PROJECT: ${{ matrix.project }}
       INSTALL_MODE: ${{ matrix.mode }}
       DOC_URL: ${{ matrix.docs }}
-      ALLOCATED_NPU_COUNT: ${{ matrix.cards }}
+      ALLOCATED_NPU_COUNT: ${{ matrix.visible_cards }}
       REQUESTED_NPU_COUNT: ${{ matrix.cards }}
       POD_LOG_DIR: /tmp/doc-test-logs
       PIP_INDEX_URL: https://mirrors.huaweicloud.com/repository/pypi/simple

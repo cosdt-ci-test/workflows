@@ -111,7 +111,7 @@ PY
 def main():
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
-    device = os.environ.get("ASCEND_VISIBLE_DEVICES") or os.environ.get("NPU_VISIBLE_DEVICES", "")
+    device = os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "")
     result = {
         "project": "tensorflow", "doc_url": os.environ.get("DOC_URL", ""),
         "overall_status": "FAIL", "steps": [], "infer_preview": "",

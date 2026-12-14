@@ -4,6 +4,12 @@ name: doc-test twinkle (migrated)
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      image:
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -15,16 +21,15 @@ concurrency:
 jobs:
   verify:
     name: verify (pip)
-    runs-on: linux-aarch64-a2-1
+    runs-on: linux-aarch64-a3-800i-2
     timeout-minutes: 60
     container:
-      image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.1-910b-ubuntu22.04-py3.11
+      image: ${{ inputs.image || 'quay.io/ascend/cann:8.5.1-a3-ubuntu22.04-py3.11' }}
       options: >-
         --privileged --shm-size=16g --ipc=host --network=host
         --security-opt seccomp=unconfined
         --ulimit memlock=-1 --ulimit stack=67108864
         --cap-add=SYS_PTRACE
-        --device=/dev/davinci0
         --device=/dev/davinci_manager
         --device=/dev/devmm_svm
         --device=/dev/hisi_hdc
@@ -32,8 +37,9 @@ jobs:
         --volume=/usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro
         --volume=/usr/local/dcmi:/usr/local/dcmi:ro
         --volume=/etc/ascend_install.info:/etc/ascend_install.info:ro
-        --volume=/data/ci-cache/doc-test/twinkle:/root/.cache
+        --volume=/data/ci-cache/doc-test:/root/.cache
     env:
+      ASCEND_RT_VISIBLE_DEVICES: "0"
       PIP_INDEX_URL: https://mirrors.huaweicloud.com/repository/pypi/simple
       PIP_DEFAULT_TIMEOUT: "90"
       PIP_RETRIES: "5"
@@ -60,6 +66,8 @@ jobs:
           cd /tmp/twinkle-test
           printf 'torch==2.7.1\ntorch_npu==2.7.1\n' > torch-versions.txt
           export PIP_CONSTRAINT="$PWD/torch-versions.txt"
+          df -h /root/.cache
+          pip cache dir || true
           python3 --version
           pip install torch==2.7.1 torch_npu==2.7.1
           cd twinkle

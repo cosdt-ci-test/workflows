@@ -175,16 +175,14 @@ def read_training_log(log_path):
 
 
 def verify(steps, meta):
-    count = meta["allocated_npu_count"]
-    rollout, actor, batch_size, train_steps = "d4p1t1", "d2p1t2", 32, TRAIN_STEPS
+    # Use the upstream single-node 16-device topology and batch size.
+    train_steps = TRAIN_STEPS
     meta["max_steps"] = train_steps
     command = [
         "bash", "-c", CANN, "cann", "env", "USE_OPTIMIZED_MODEL=0",
         sys.executable, "-u", "examples/vlm/geometry3k_grpo.py",
         "--config", "examples/vlm_npu/qwen2_5_vl_3b_geometry3k_grpo.yaml",
-        f"cluster.n_gpus_per_node={count}", f"rollout.backend=vllm:{rollout}",
-        f"actor.backend=megatron:{actor}", f"actor.path={meta['model_snapshot']}",
-        f"train_dataset.batch_size={batch_size}",
+        f"actor.path={meta['model_snapshot']}",
         "++train_dataset.setup_timeout=300",
         f"++total_train_steps={train_steps}",
     ]

@@ -1,0 +1,122 @@
+[
+  {
+    "batch": 1,
+    "project": "tilelang-ascend",
+    "mode": "wheel",
+    "runner": "linux-aarch64-a2-1",
+    "image": "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-openeuler24.03-py3.12",
+    "timeout": 90,
+    "docs": [
+      "https://github.com/tile-ai/tilelang-ascend/blob/ascendc_pto/README.md"
+    ]
+  },
+  {
+    "batch": 1,
+    "project": "tensorflow",
+    "mode": "prebuilt-image+pip",
+    "runner": "linux-aarch64-a2-1",
+    "image": "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12",
+    "timeout": 120,
+    "docs": [
+      "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/installation/tensorflow-2-6-5_install.md",
+      "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/installation/tfadapter_install.md",
+      "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/migration/model_training/single_device_training.md",
+      "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/apiref/npu-ops-gelu.md"
+    ]
+  },
+  {
+    "batch": 1,
+    "project": "xla-npu",
+    "mode": "source",
+    "runner": "linux-aarch64-a2-1",
+    "image": "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.11-devel",
+    "timeout": 300,
+    "docs": [
+      "https://raw.gitcode.com/cann/xla-npu/raw/master/README.md",
+      "https://raw.gitcode.com/cann/xla-npu/raw/master/docs/zh/build.md",
+      "https://raw.gitcode.com/cann/xla-npu/raw/master/INSTALL_GUIDE.md",
+      "https://raw.gitcode.com/cann/xla-npu/raw/master/examples/README.md"
+    ]
+  },
+  {
+    "batch": 2,
+    "project": "cache-dit",
+    "mode": "prebuilt-image+pip",
+    "runner": "linux-aarch64-a2-1",
+    "image": "quay.io/ascend/vllm-ascend:v0.13.0rc1",
+    "timeout": 420,
+    "docs": [
+      "https://github.com/vipshop/cache-dit/blob/main/docs/user_guide/ASCEND_NPU.md"
+    ]
+  },
+  {
+    "batch": 2,
+    "project": "xllm",
+    "mode": "prebuilt-image",
+    "runner": "linux-aarch64-a2-1",
+    "image": "quay.io/jd_xllm/xllm-ai:xllm-0.10.0-release-hb-rc2-arm",
+    "timeout": 180,
+    "docs": [
+      "https://github.com/xLLM-AI/xllm/blob/main/docs/src/content/docs/zh/getting_started/quick_start.md",
+      "https://github.com/xLLM-AI/xllm/blob/main/docs/src/content/docs/zh/hardware/ascend_npu.md",
+      "https://github.com/xLLM-AI/xllm/blob/main/docs/src/content/docs/zh/getting_started/launch_xllm.md",
+      "https://github.com/xLLM-AI/xllm/blob/main/docs/src/data/quickStart.ts"
+    ]
+  },
+  {
+    "batch": 3,
+    "project": "ms-swift",
+    "mode": "pip",
+    "runner": "linux-aarch64-a2-8",
+    "image": "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.0.0-910b-ubuntu22.04-py3.11",
+    "timeout": 180,
+    "docs": [
+      "https://github.com/modelscope/ms-swift/blob/main/docs/source/BestPractices/NPU-support.md"
+    ]
+  },
+  {
+    "batch": 3,
+    "project": "ms-swift",
+    "mode": "image",
+    "runner": "linux-aarch64-a2-8",
+    "image": "quay.io/ascend/ms-swift:v4.3.0-A2-py311-CANN9.0.0-ubuntu22.04",
+    "timeout": 180,
+    "docs": [
+      "https://github.com/modelscope/ms-swift/blob/main/docs/source/BestPractices/NPU-support.md"
+    ]
+  },
+  {
+    "batch": 3,
+    "project": "areal",
+    "mode": "official-image+source",
+    "runner": "linux-aarch64-a2-8",
+    "image": "swr.cn-north-4.myhuaweicloud.com/lltiaor/areal_npu:v1.0.5-a2",
+    "timeout": 170,
+    "docs": [
+      "https://github.com/areal-project/AReaL/blob/main/docs/zh/tutorial/installation_npu.md"
+    ]
+  },
+  {
+    "batch": 4,
+    "project": "ktransformers",
+    "mode": "prebuilt-image+source",
+    "runner": "linux-aarch64-a2-1",
+    "image": "quay.io/ascend/sglang:main-cann9.0.0-910b",
+    "timeout": 360,
+    "docs": [
+      "https://github.com/kvcache-ai/ktransformers/blob/main/doc/en/DeepSeek-V4-Flash_tutorial_for_Ascend_NPU.md"
+    ]
+  },
+  {
+    "batch": 4,
+    "project": "slime",
+    "mode": "pip",
+    "runner": "linux-aarch64-a2-4",
+    "image": "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12@sha256:0033becbf14a72a2fcfd4614b242709184986652a3cd807cf3b7813aadb65116",
+    "timeout": 360,
+    "docs": [
+      "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/get_started/quick_start.md",
+      "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/supported_models.md"
+    ]
+  }
+]

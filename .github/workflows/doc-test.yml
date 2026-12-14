@@ -1,0 +1,99 @@
+name: Upstream doc tests
+on:
+  # Register the new entry on the feature branch without allocating NPUs.
+  push:
+    branches: [feat/doc-test]
+    paths: [.github/workflows/doc-test.yml]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Batch or individual project
+        type: choice
+        required: true
+        default: batch-1
+        options:
+          - batch-1
+          - batch-2
+          - batch-3
+          - batch-4
+          - tilelang-ascend
+          - tensorflow
+          - xla-npu
+          - cache-dit
+          - xllm
+          - ms-swift
+          - ms-swift-pip
+          - ms-swift-image
+          - areal
+          - ktransformers
+          - slime
+          - slime-docker
+      image:
+        description: Single route image override (required for slime-docker)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: select
+        env:
+          TARGET: ${{ inputs.target }}
+          IMAGE: ${{ inputs.image }}
+        run: python3 doc-test/plan.py
+
+  verify:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.project }} (${{ matrix.mode }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    concurrency: doc-test-${{ matrix.project }}
+    container:
+      image: ${{ matrix.image }}
+      options: >-
+        --privileged --shm-size=16g --ipc=host --network=host
+        --security-opt seccomp=unconfined --ulimit memlock=-1
+        --ulimit stack=67108864 --cap-add=SYS_PTRACE
+        --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc
+        --volume=/usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+        --volume=/usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro
+        --volume=/usr/local/dcmi:/usr/local/dcmi:ro
+        --volume=/etc/ascend_install.info:/etc/ascend_install.info:ro
+        --volume=/data/ci-cache/doc-test/${{ matrix.project }}:/root/.cache
+    env:
+      PROJECT: ${{ matrix.project }}
+      INSTALL_MODE: ${{ matrix.mode }}
+      DOC_URL: ${{ matrix.docs }}
+      ALLOCATED_NPU_COUNT: ${{ matrix.cards }}
+      REQUESTED_NPU_COUNT: ${{ matrix.cards }}
+      POD_LOG_DIR: /tmp/doc-test-logs
+      PIP_INDEX_URL: https://mirrors.huaweicloud.com/repository/pypi/simple
+      PIP_DEFAULT_TIMEOUT: '90'
+      PIP_RETRIES: '5'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run upstream verification
+        shell: bash
+        run: bash doc-test/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: doc-test-${{ matrix.project }}-${{ matrix.mode }}-${{ github.run_attempt }}
+          path: /tmp/doc-test-logs
+          retention-days: 14

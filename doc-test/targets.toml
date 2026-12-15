@@ -49,7 +49,7 @@ visible_cards = 1
 docs = [
   "https://github.com/vipshop/cache-dit/blob/main/docs/user_guide/ASCEND_NPU.md",
 ]
-routes."prebuilt-image+pip" = "quay.io/ascend/vllm-ascend:v0.13.0rc1-a3"
+routes."prebuilt-image+pip" = "swr.cn-north-4.myhuaweicloud.com/lltiaor/vllm-ascend:v0.13.0rc1-a3"
 
 [xllm]
 runner = "linux-aarch64-a3-800i-2"
@@ -70,15 +70,15 @@ docs = [
   "https://github.com/modelscope/ms-swift/blob/main/docs/v4/source/BestPractices/NPU-support.md",
 ]
 routes."pip" = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.0.0-a3-ubuntu22.04-py3.11"
-routes.image = "quay.io/ascend/ms-swift:v4.3.0-A3-py311-CANN9.0.0-ubuntu22.04"
+routes.image = "swr.cn-north-4.myhuaweicloud.com/lltiaor/ms-swift:v4.3.0-A3-py311-CANN9.0.0-ubuntu22.04"
 
 [areal]
-runner = "linux-aarch64-a3-800i-16"
+runner = "linux-aarch64-a2-8"
 timeout = 170
 docs = [
   "https://github.com/areal-project/AReaL/blob/main/docs/zh/tutorial/installation_npu.md",
 ]
-routes."official-image+source" = "ghcr.io/hwvanici/areal_npu:v1.0.5-a3"
+routes."official-image+source" = "swr.cn-north-4.myhuaweicloud.com/lltiaor/areal_npu:v1.0.5-a2"
 
 [ktransformers]
 runner = "linux-aarch64-a3-800i-8"
@@ -87,10 +87,12 @@ visible_cards = 1
 docs = [
   "https://github.com/kvcache-ai/ktransformers/blob/main/doc/en/DeepSeek-V4-Flash_tutorial_for_Ascend_NPU.md",
 ]
-routes."prebuilt-image+source" = "quay.io/ascend/sglang:main-cann9.0.0-a3"
+routes."prebuilt-image+source" = "swr.cn-north-4.myhuaweicloud.com/lltiaor/sglang:main-cann9.0.0-a3"
 
 [slime]
-runner = "linux-aarch64-a3-800i-4"
+# Extra host RAM for checkpoint saving. Keep the upstream four-device topology.
+runner = "linux-aarch64-a3-800i-8"
+visible_cards = 4
 timeout = 360
 docs = [
   "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/get_started/quick_start.md",

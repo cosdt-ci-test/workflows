@@ -175,13 +175,15 @@ def read_training_log(log_path):
 
 
 def verify(steps, meta):
-    # Use the upstream single-node 16-device topology and batch size.
+    # Split eight A2 devices evenly between rollout and actor.
     train_steps = TRAIN_STEPS
     meta["max_steps"] = train_steps
     command = [
         "bash", "-c", CANN, "cann", "env", "USE_OPTIMIZED_MODEL=0",
         sys.executable, "-u", "examples/vlm/geometry3k_grpo.py",
         "--config", "examples/vlm_npu/qwen2_5_vl_3b_geometry3k_grpo.yaml",
+        "cluster.n_gpus_per_node=8", "rollout.backend=vllm:d4p1t1",
+        "actor.backend=megatron:d2p1t2", "train_dataset.batch_size=32",
         f"actor.path={meta['model_snapshot']}",
         "++train_dataset.setup_timeout=300",
         f"++total_train_steps={train_steps}",

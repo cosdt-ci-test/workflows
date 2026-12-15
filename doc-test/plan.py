@@ -35,7 +35,7 @@ def select(target, image="", slime_image=""):
                 raise ValueError(f"Missing verifier or documentation for {name}")
             cards = int(config["runner"].rsplit("-", 1)[1])
             visible = config.get("visible_cards", cards)
-            if visible not in (1, cards):
+            if not 1 <= visible <= cards:
                 raise ValueError(f"Unsupported visible device count for {name}")
             docs[name] = config["docs"]
             jobs.append(dict(project=name, mode="upstream-dockerfile" if docker else route,

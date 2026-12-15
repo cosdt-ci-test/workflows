@@ -28,6 +28,11 @@ apt-get -o Acquire::Retries=3 install -y --no-install-recommends wget curl git t
 python3 --version
 # Keep Bazel's build tree on the Pod disk and share only dependency downloads.
 printf '\nstartup --output_user_root=/tmp/xla-bazel\ncommon --repository_cache=/root/.cache/bazel/repository\n' >> "$HOME/.bazelrc"
+# Bazel 7 matches URLs without the scheme. Keep upstream archive checksums.
+cat > /tmp/xla-downloader.cfg <<'EOF'
+rewrite (github\.com/.*) https://gh-proxy.test.osinfra.cn/https://$1
+EOF
+echo 'common --experimental_downloader_config=/tmp/xla-downloader.cfg' >> "$HOME/.bazelrc"
 cd build
 chmod +x build.sh
 export PARALLEL_JOBS=16

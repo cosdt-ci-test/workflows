@@ -37,6 +37,9 @@ def available(image):
 
 def prefer_mirror(job):
     candidate = mirror(job["image"])
+    if candidate == job["image"]:
+        print(f"{job['project']} ({job['mode']}): {candidate}")
+        return
     try:
         if available(candidate):
             job["image"] = candidate

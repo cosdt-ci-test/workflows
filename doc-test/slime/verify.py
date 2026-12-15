@@ -164,6 +164,8 @@ import sys
 
 runtime_env = json.loads(sys.argv[1])
 runtime_env["env_vars"]["PYTHONPATH"] = os.environ["PYTHONPATH"]
+if os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
+    runtime_env["env_vars"]["ASCEND_RT_VISIBLE_DEVICES"] = os.environ["ASCEND_RT_VISIBLE_DEVICES"]
 print(json.dumps(runtime_env))
 PY
 )

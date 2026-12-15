@@ -4,8 +4,10 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -66,7 +68,7 @@ bash scripts/quick_install.ci-a3.sh
 CACHE = "/root/.cache/torch-dist"
 INPUTS = "/tmp/doc-test-inputs"
 MODEL_DIR = f"{INPUTS}/Qwen3-8B"
-SAVE_DIR = "/tmp/slime-qwen3-8b-checkpoints"
+CHECKPOINT_ROOT = Path("/root/.cache/checkpoints/slime")
 DATA_DIR = f"{INPUTS}/dapo-math-17k"
 EVAL_DIR = f"{INPUTS}/aime-2024"
 ROLLOUTS = int(os.environ.get("MAX_ROLLOUTS", "2"))
@@ -309,7 +311,6 @@ def render(template, cards):
         .replace("__MODEL_ID__", MODEL_ID)
         .replace("__MODEL_DIR__", MODEL_DIR)
         .replace("__TORCH_DIST__", f"{CACHE}/Qwen3-8B_torch_dist_a3_{os.environ['SLIME_ASCEND_COMMIT']}_{cards}npu")
-        .replace("__SAVE_DIR__", SAVE_DIR)
         .replace("__DATA_DIR__", DATA_DIR)
         .replace("__EVAL_DIR__", EVAL_DIR)
         .replace("__ROLLOUTS__", str(ROLLOUTS))
@@ -486,14 +487,29 @@ def prepare(steps, meta, cann):
 
 def verify(steps, meta, cann):
     log_name = "train.log"
-    rc = run_step(
-        steps, "colocate GRPO 训练",
-        ["bash", "-c", cann, "cann", "bash", "-c", render(TRAIN, meta["allocated_npu_count"])],
-        log_name, TRAIN_TIMEOUT, f"完成 {ROLLOUTS} 个 rollout",
-    )
+    if not any(line.split()[4] == "/root/.cache" for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+        raise RuntimeError("Missing shared checkpoint volume at /root/.cache")
+    CHECKPOINT_ROOT.mkdir(parents=True, exist_ok=True)
+    prefix = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}-{INSTALL_MODE}-"
+
+    def record_space(stage):
+        free = shutil.disk_usage(CHECKPOINT_ROOT).free // 1024**3
+        meta[f"checkpoint_free_gib_{stage}"] = free
+        print(f"Checkpoint volume {stage}: {free} GiB free", flush=True)
+
+    record_space("before")
+    with tempfile.TemporaryDirectory(dir=CHECKPOINT_ROOT, prefix=prefix) as directory:
+        print(f"Temporary checkpoint directory: {directory}", flush=True)
+        train = render(TRAIN, meta["allocated_npu_count"]).replace("__SAVE_DIR__", directory)
+        rc = run_step(
+            steps, "colocate GRPO 训练",
+            ["bash", "-c", cann, "cann", "bash", "-c", train],
+            log_name, TRAIN_TIMEOUT, f"完成 {ROLLOUTS} 个 rollout",
+        )
+        meta["checkpoints"] = sorted(path.name for path in Path(directory).glob("iter_*"))
+        record_space("after_training")
+    record_space("after_cleanup")
     log_text = (LOG_DIR / log_name).read_text(encoding="utf-8", errors="replace")
-    checkpoints = sorted(Path(SAVE_DIR).glob("iter_*")) if Path(SAVE_DIR).is_dir() else []
-    meta["checkpoints"] = [path.name for path in checkpoints]
     lines = [line.strip() for line in log_text.splitlines() if "rollout" in line.lower() or "train/step" in line]
     preview = "\n".join(lines[-8:])
     if rc:

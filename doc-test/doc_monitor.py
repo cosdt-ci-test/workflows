@@ -12,7 +12,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -116,7 +118,13 @@ def to_raw_url(doc_url: str) -> str:
         raw_path = "/" + "/".join([segments[0], segments[1], *segments[3:]])
         return urllib.parse.urlunsplit((scheme, "raw.githubusercontent.com", raw_path, "", ""))
 
-    if host in ("gitee.com", "www.gitee.com", "gitcode.com", "www.gitcode.com", "gitcode.net", "www.gitcode.net"):
+    if host in ("gitcode.com", "www.gitcode.com", "gitcode.net", "www.gitcode.net"):
+        # Keep browser links in reports and fetch the file from the content host.
+        if len(segments) >= 5 and segments[2] == "blob":
+            raw_path = "/" + "/".join([segments[0], segments[1], "raw", *segments[3:]])
+            return urllib.parse.urlunsplit((scheme, "raw.gitcode.com", raw_path, "", ""))
+
+    if host in ("gitee.com", "www.gitee.com"):
         if len(segments) >= 5 and segments[2] == "blob":
             raw_path = "/" + "/".join([segments[0], segments[1], "raw", *segments[3:]])
             return urllib.parse.urlunsplit((scheme, parts.netloc, raw_path, "", ""))
@@ -125,6 +133,36 @@ def to_raw_url(doc_url: str) -> str:
             return urllib.parse.urlunsplit((scheme, parts.netloc, raw_path, "", ""))
 
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
+
+
+def _gitcode_raw_fallback(url: str, timeout: int = 30) -> bytes | None:
+    """Read a GitCode document via git if its HTTP endpoint rejects the request."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.netloc not in ("raw.gitcode.com", "www.raw.gitcode.com"):
+        return None
+    segments = [seg for seg in parts.path.split("/") if seg]
+    if len(segments) < 5 or segments[2] != "raw":
+        return None
+    owner, repo, ref = segments[0], segments[1], segments[3]
+    path = "/".join(segments[4:])
+
+    with tempfile.TemporaryDirectory() as workdir:
+        clone = subprocess.run(
+            ["git", "clone", "--depth", "1", "--filter=blob:none", "--no-checkout", "--branch", ref,
+             f"https://gitcode.com/{owner}/{repo}.git", workdir],
+            capture_output=True, text=True, timeout=max(timeout, 60),
+        )
+        if clone.returncode:
+            print(f"::warning::git fallback clone failed for {owner}/{repo}: {clone.stderr.strip()[:200]}")
+            return None
+        show = subprocess.run(
+            ["git", "-C", workdir, "show", f"HEAD:{path}"],
+            capture_output=True, timeout=max(timeout, 60),
+        )
+        if show.returncode:
+            print(f"::warning::git fallback could not read {ref}:{path}")
+            return None
+        return show.stdout
 
 
 def _http_get_bytes(url: str, headers: dict[str, str] | None = None, timeout: int = 30) -> bytes:
@@ -407,13 +445,22 @@ def run_monitor(
 
     for doc_url in doc_urls:
         raw_url = to_raw_url(doc_url)
-        prior_entry = prior_docs.get(doc_url) if isinstance(prior_docs.get(doc_url), dict) else None
+        prior_entry = prior_docs.get(doc_url, prior_docs.get(raw_url))
+        if not isinstance(prior_entry, dict):
+            prior_entry = None
         prev_sha256 = str(prior_entry.get("sha256", "")) if prior_entry else ""
         entry_prev_run_id = prior_run_id if prior_entry else ""
 
         try:
-            content_bytes = _http_get_bytes(raw_url, timeout=timeout)
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError) as exc:
+            try:
+                content_bytes = _http_get_bytes(raw_url, timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (403, 418):
+                    raise
+                content_bytes = _gitcode_raw_fallback(raw_url, timeout)
+                if content_bytes is None:
+                    raise
+        except (urllib.error.URLError, subprocess.TimeoutExpired, OSError, ValueError) as exc:
             err_msg = str(exc)
             _emit_warning(f"[doc-monitor] Fetch failed for {project} ({doc_url}): {err_msg}")
             doc_results.append(

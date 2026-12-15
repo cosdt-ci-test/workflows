@@ -61,7 +61,7 @@ class TestUrlConversion(unittest.TestCase):
         gitcode = "https://gitcode.com/open/project/blob/main/docs/npu.md#env"
         self.assertEqual(
             doc_monitor.to_raw_url(gitcode),
-            "https://gitcode.com/open/project/raw/main/docs/npu.md",
+            "https://raw.gitcode.com/open/project/raw/main/docs/npu.md",
         )
 
     def test_raw_urls_passthrough_without_fragment(self) -> None:

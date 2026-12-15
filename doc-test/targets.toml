@@ -25,10 +25,10 @@ runner = "linux-aarch64-a3-800i-2"
 visible_cards = 1
 timeout = 120
 docs = [
-  "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/installation/tensorflow-2-6-5_install.md",
-  "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/installation/tfadapter_install.md",
-  "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/migration/model_training/single_device_training.md",
-  "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/apiref/npu-ops-gelu.md",
+  "https://gitcode.com/cann/tensorflow/blob/master/docs/zh/tfadapter_2/installation/tensorflow-2-6-5_install.md",
+  "https://gitcode.com/cann/tensorflow/blob/master/docs/zh/tfadapter_2/installation/tfadapter_install.md",
+  "https://gitcode.com/cann/tensorflow/blob/master/docs/zh/tfadapter_2/migration/model_training/single_device_training.md",
+  "https://gitcode.com/cann/tensorflow/blob/master/docs/zh/tfadapter_2/apiref/npu-ops-gelu.md",
 ]
 
 [xla-npu.source]
@@ -37,10 +37,10 @@ runner = "linux-aarch64-a3-800i-2"
 visible_cards = 1
 timeout = 300
 docs = [
-  "https://raw.gitcode.com/cann/xla-npu/raw/master/README.md",
-  "https://raw.gitcode.com/cann/xla-npu/raw/master/docs/zh/build.md",
-  "https://raw.gitcode.com/cann/xla-npu/raw/master/INSTALL_GUIDE.md",
-  "https://raw.gitcode.com/cann/xla-npu/raw/master/examples/README.md",
+  "https://gitcode.com/cann/xla-npu/blob/master/README.md",
+  "https://gitcode.com/cann/xla-npu/blob/master/docs/zh/build.md",
+  "https://gitcode.com/cann/xla-npu/blob/master/INSTALL_GUIDE.md",
+  "https://gitcode.com/cann/xla-npu/blob/master/examples/README.md",
 ]
 
 [cache-dit.pip]
@@ -104,8 +104,8 @@ runner = "linux-aarch64-a3-800i-8"
 visible_cards = 8
 timeout = 360
 docs = [
-  "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/get_started/quick_start.md",
-  "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/supported_models.md",
+  "https://gitcode.com/Ascend/slime-ascend/blob/main/docs/get_started/quick_start.md",
+  "https://gitcode.com/Ascend/slime-ascend/blob/main/docs/supported_models.md",
 ]
 
 # Built from docker/Dockerfile.a3.ubuntu22.04.cann910.latest at main by the
@@ -116,6 +116,6 @@ runner = "linux-aarch64-a3-800i-8"
 visible_cards = 8
 timeout = 360
 docs = [
-  "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/get_started/quick_start.md",
-  "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/supported_models.md",
+  "https://gitcode.com/Ascend/slime-ascend/blob/main/docs/get_started/quick_start.md",
+  "https://gitcode.com/Ascend/slime-ascend/blob/main/docs/supported_models.md",
 ]

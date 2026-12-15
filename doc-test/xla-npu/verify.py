@@ -24,24 +24,20 @@ export PIP_DEFAULT_TIMEOUT=90 PIP_RETRIES=5
 
 BUILD = r"""
 apt-get -o Acquire::Retries=3 update
-apt-get -o Acquire::Retries=3 install -y --no-install-recommends wget curl git tar xz-utils build-essential cmake
+apt-get -o Acquire::Retries=3 install -y --no-install-recommends wget curl git tar xz-utils build-essential cmake ca-certificates ca-certificates-java openjdk-17-jre-headless
 python3 --version
 # Keep Bazel's build tree on the Pod disk and share only dependency downloads.
 printf '\nstartup --output_user_root=/tmp/xla-bazel\ncommon --repository_cache=/root/.cache/bazel/repository\n' >> "$HOME/.bazelrc"
-# Bazel 7 matches URLs without the scheme. Keep upstream archive checksums.
-# Its embedded JVM ships an old CA set, so cluster TLS interception fails PKIX.
-truststore=/tmp/bazel-cacerts.p12
-rm -f "$truststore"
-if [ -f /etc/ssl/certs/ca-certificates.crt ] && command -v openssl >/dev/null 2>&1; then
-  openssl pkcs12 -export -nokeys -in /etc/ssl/certs/ca-certificates.crt \
-    -out "$truststore" -passout pass:changeit >/dev/null 2>&1 || rm -f "$truststore"
-fi
-if [ -s "$truststore" ]; then
-  printf 'startup --host_jvm_args=-Djavax.net.ssl.trustStore=%s\n' "$truststore" >> "$HOME/.bazelrc"
-  printf 'startup --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit\n' >> "$HOME/.bazelrc"
-  printf 'startup --host_jvm_args=-Djavax.net.ssl.trustStoreType=PKCS12\n' >> "$HOME/.bazelrc"
-  echo "Bazel JVM truststore: $truststore"
-fi
+# Use Java's system CA store, including locally installed cluster certificates.
+update-ca-certificates
+truststore=/etc/ssl/certs/java/cacerts
+anchors=$(keytool -J-Duser.language=en -list -keystore "$truststore" -storepass changeit |
+  awk '/trustedCertEntry/ {n++} END {print n+0}')
+echo "Bazel JVM truststore: $truststore ($anchors trusted certificates)"
+test "$anchors" -gt 0
+printf 'startup --host_jvm_args=-Djavax.net.ssl.trustStore=%s\n' "$truststore" >> "$HOME/.bazelrc"
+printf 'startup --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit\n' >> "$HOME/.bazelrc"
+# Bazel 7 matches URLs without the scheme.
 cat > /tmp/xla-downloader.cfg <<'EOF'
 rewrite (github\.com/.*) https://gh-proxy.test.osinfra.cn/https://$1
 EOF

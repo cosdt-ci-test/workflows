@@ -29,6 +29,19 @@ python3 --version
 # Keep Bazel's build tree on the Pod disk and share only dependency downloads.
 printf '\nstartup --output_user_root=/tmp/xla-bazel\ncommon --repository_cache=/root/.cache/bazel/repository\n' >> "$HOME/.bazelrc"
 # Bazel 7 matches URLs without the scheme. Keep upstream archive checksums.
+# Its embedded JVM ships an old CA set, so cluster TLS interception fails PKIX.
+truststore=/tmp/bazel-cacerts.p12
+rm -f "$truststore"
+if [ -f /etc/ssl/certs/ca-certificates.crt ] && command -v openssl >/dev/null 2>&1; then
+  openssl pkcs12 -export -nokeys -in /etc/ssl/certs/ca-certificates.crt \
+    -out "$truststore" -passout pass:changeit >/dev/null 2>&1 || rm -f "$truststore"
+fi
+if [ -s "$truststore" ]; then
+  printf 'startup --host_jvm_args=-Djavax.net.ssl.trustStore=%s\n' "$truststore" >> "$HOME/.bazelrc"
+  printf 'startup --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit\n' >> "$HOME/.bazelrc"
+  printf 'startup --host_jvm_args=-Djavax.net.ssl.trustStoreType=PKCS12\n' >> "$HOME/.bazelrc"
+  echo "Bazel JVM truststore: $truststore"
+fi
 cat > /tmp/xla-downloader.cfg <<'EOF'
 rewrite (github\.com/.*) https://gh-proxy.test.osinfra.cn/https://$1
 EOF

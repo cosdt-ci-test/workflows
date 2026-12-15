@@ -17,7 +17,7 @@ DOC_URL = os.environ.get(
     "https://gitcode.com/Ascend/slime-ascend/blob/main/docs/get_started/quick_start.md",
 )
 REPO = "/workspace/slime-ascend/slime"
-INSTALL_MODE = os.environ.get("INSTALL_MODE", "upstream-dockerfile")
+INSTALL_MODE = os.environ.get("INSTALL_MODE", "docker")
 CANN_ENV = r"""
 set -e
 export CANN_INSTALL_PATH="${CANN_INSTALL_PATH:-/usr/local/Ascend}"

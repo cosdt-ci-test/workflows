@@ -133,7 +133,7 @@ def main() -> int:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
 
-    install_mode = os.environ.get("INSTALL_MODE", "image").strip().lower()
+    install_mode = os.environ.get("INSTALL_MODE", "docker").strip().lower()
     requested_npu = int(os.environ.get("REQUESTED_NPU_COUNT", "8"))
     allocated_npu = int(os.environ.get("ALLOCATED_NPU_COUNT", str(requested_npu)))
     model_id = os.environ.get("MODEL_ID", "Qwen/Qwen2.5-7B-Instruct").strip()

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: all, a doc-test project, or a route such as ms-swift-pip
+        description: all, a project, or a route; comma-separated values are allowed
         type: string
         required: true
         default: all

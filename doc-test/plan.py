@@ -1,4 +1,4 @@
-"""Select doc-test routes once, then monitor each selected project once."""
+"""Resolve doc-test targets, then monitor each selected project once."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -17,33 +17,44 @@ SELECTION = Path("selected-docs.json")
 
 def select(target, image="", slime_image=""):
     projects = tomllib.loads((ROOT / "targets.toml").read_text())
-    if slime_image and (target not in ("all", "slime") or image):
-        raise ValueError("Use slime_image with all or slime only")
+    selectors = {part for part in re.split(r"[,\s]+", target) if part}
+    if not selectors:
+        raise ValueError("Empty doc-test target")
+    everything = "all" in selectors
+    if slime_image and (not everything and not selectors & {"slime", "slime-docker"}) or (
+        slime_image and image
+    ):
+        raise ValueError("Use slime_image with all, slime or slime-docker only")
     jobs = []
     docs = {}
-    for name, config in projects.items():
-        for route, default in config["routes"].items():
-            if target not in ("all", name, f"{name}-{route}"):
+    for name, routes in projects.items():
+        for mode, route in routes.items():
+            key = f"{name}-{mode}"
+            if not everything and name not in selectors and key not in selectors:
                 continue
-            docker = name == "slime" and route == "docker"
-            if docker and target != "slime-docker" and not slime_image:
-                continue
-            container = image or (slime_image if docker else "") or default
+            container = route["image"]
+            if key == "slime-docker":
+                container = slime_image or container
+                if not container and key not in selectors:
+                    continue
+            container = image or container
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./:@_-]+", container):
-                raise ValueError(f"Missing or invalid image for {name}-{route}")
-            if not (ROOT / name / "verify.py").is_file() or not config["docs"]:
-                raise ValueError(f"Missing verifier or documentation for {name}")
-            cards = int(config["runner"].rsplit("-", 1)[1])
-            visible = config.get("visible_cards", cards)
+                raise ValueError(f"Missing or invalid image for {key}")
+            if not (ROOT / name / "verify.py").is_file() or not route["docs"]:
+                raise ValueError(f"Missing verifier or documentation for {key}")
+            cards = int(route["runner"].rsplit("-", 1)[1])
+            visible = route.get("visible_cards", cards)
             if not 1 <= visible <= cards:
-                raise ValueError(f"Unsupported visible device count for {name}")
-            docs[name] = config["docs"]
-            jobs.append(dict(project=name, mode="upstream-dockerfile" if docker else route,
-                             runner=config["runner"], timeout=config["timeout"], image=container,
-                             cards=cards, visible_cards=visible, docs=" ".join(docs[name])))
+                raise ValueError(f"Unsupported visible device count for {key}")
+            urls = docs.setdefault(name, [])
+            for url in route["docs"]:
+                if url not in urls:
+                    urls.append(url)
+            jobs.append(dict(route, project=name, mode=mode, image=container, cards=cards,
+                             visible_cards=visible, docs=" ".join(route["docs"])))
     if not jobs:
         raise ValueError(f"Unknown doc-test target: {target}")
-    if image and (target == "all" or len(jobs) != 1):
+    if image and (everything or len(jobs) != 1):
         raise ValueError("Select one route to override its image")
     return {"include": jobs}, docs
 
@@ -70,7 +81,7 @@ if __name__ == "__main__":
         matrix, docs = select(os.environ["TARGET"], os.getenv("IMAGE", ""), os.getenv("SLIME_IMAGE", ""))
         # Explicit image inputs take precedence over automatic mirror selection.
         if not os.getenv("IMAGE"):
-            routes = [job for job in matrix["include"] if job["mode"] != "upstream-dockerfile"]
+            routes = [job for job in matrix["include"] if not (os.getenv("SLIME_IMAGE") and job["project"] == "slime" and job["mode"] == "docker")]
             with ThreadPoolExecutor(max_workers=5) as pool:
                 list(pool.map(prefer_mirror, routes))
         SELECTION.write_text(json.dumps(docs))

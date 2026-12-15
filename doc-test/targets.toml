@@ -1,102 +1,121 @@
-# Each section maps to doc-test/<name>/verify.py. Each route creates one verification job.
+# One table per verification route, named [project.route].
+# Each table produces one matrix job and can set its own image, runner and timeout.
 
-[twinkle]
+[twinkle.pip]
+image = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.1-a3-ubuntu22.04-py3.11"
 runner = "linux-aarch64-a3-800i-2"
-timeout = 60
 visible_cards = 1
+timeout = 60
 docs = [
   "https://github.com/modelscope/twinkle/blob/main/docs/source_en/Usage%20Guide/NPU-Support.md",
 ]
-routes."pip" = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.1-a3-ubuntu22.04-py3.11"
 
-[tilelang-ascend]
+[tilelang-ascend.wheel]
+image = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-openeuler24.03-py3.12"
 runner = "linux-aarch64-a3-800i-2"
-timeout = 90
 visible_cards = 1
+timeout = 90
 docs = [
   "https://github.com/tile-ai/tilelang-ascend/blob/ascendc_pto/README.md",
 ]
-routes."wheel" = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-openeuler24.03-py3.12"
 
-[tensorflow]
+[tensorflow.pip]
+image = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12"
 runner = "linux-aarch64-a3-800i-2"
-timeout = 120
 visible_cards = 1
+timeout = 120
 docs = [
   "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/installation/tensorflow-2-6-5_install.md",
   "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/installation/tfadapter_install.md",
   "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/migration/model_training/single_device_training.md",
   "https://raw.gitcode.com/cann/tensorflow/raw/master/docs/zh/tfadapter_2/apiref/npu-ops-gelu.md",
 ]
-routes."prebuilt-image+pip" = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12"
 
-[xla-npu]
+[xla-npu.source]
+image = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.11-devel"
 runner = "linux-aarch64-a3-800i-2"
-timeout = 300
 visible_cards = 1
+timeout = 300
 docs = [
   "https://raw.gitcode.com/cann/xla-npu/raw/master/README.md",
   "https://raw.gitcode.com/cann/xla-npu/raw/master/docs/zh/build.md",
   "https://raw.gitcode.com/cann/xla-npu/raw/master/INSTALL_GUIDE.md",
   "https://raw.gitcode.com/cann/xla-npu/raw/master/examples/README.md",
 ]
-routes."source" = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.11-devel"
 
-[cache-dit]
+[cache-dit.pip]
+image = "swr.cn-north-4.myhuaweicloud.com/lltiaor/vllm-ascend:v0.13.0rc1-a3"
 runner = "linux-aarch64-a3-800i-2"
-timeout = 420
 visible_cards = 1
+timeout = 420
 docs = [
   "https://github.com/vipshop/cache-dit/blob/main/docs/user_guide/ASCEND_NPU.md",
 ]
-routes."prebuilt-image+pip" = "swr.cn-north-4.myhuaweicloud.com/lltiaor/vllm-ascend:v0.13.0rc1-a3"
 
-[xllm]
+[xllm.docker]
+image = "swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/xllm-ai/xllm-ai:xllm-0.10.0-release-hc-rc2-arm"
 runner = "linux-aarch64-a3-800i-2"
-timeout = 180
 visible_cards = 1
+timeout = 180
 docs = [
   "https://github.com/xLLM-AI/xllm/blob/main/docs/src/content/docs/zh/getting_started/quick_start.md",
   "https://github.com/xLLM-AI/xllm/blob/main/docs/src/content/docs/zh/hardware/ascend_npu.md",
   "https://github.com/xLLM-AI/xllm/blob/main/docs/src/content/docs/zh/getting_started/launch_xllm.md",
   "https://github.com/xLLM-AI/xllm/blob/main/docs/src/data/quickStart.ts",
 ]
-routes."prebuilt-image" = "swr.cn-southwest-2.myhuaweicloud.com/base_image/ascend-ci/xllm-ai/xllm-ai:xllm-0.10.0-release-hc-rc2-arm"
 
-[ms-swift]
+[ms-swift.pip]
+image = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.0.0-a3-ubuntu22.04-py3.11"
 runner = "linux-aarch64-a3-800i-8"
 timeout = 180
 docs = [
   "https://github.com/modelscope/ms-swift/blob/main/docs/v4/source/BestPractices/NPU-support.md",
 ]
-routes."pip" = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.0.0-a3-ubuntu22.04-py3.11"
-routes.image = "swr.cn-north-4.myhuaweicloud.com/lltiaor/ms-swift:v4.3.0-A3-py311-CANN9.0.0-ubuntu22.04"
 
-[areal]
+[ms-swift.docker]
+image = "swr.cn-north-4.myhuaweicloud.com/lltiaor/ms-swift:v4.3.0-A3-py311-CANN9.0.0-ubuntu22.04"
+runner = "linux-aarch64-a3-800i-8"
+timeout = 180
+docs = [
+  "https://github.com/modelscope/ms-swift/blob/main/docs/v4/source/BestPractices/NPU-support.md",
+]
+
+[areal.source]
+image = "swr.cn-north-4.myhuaweicloud.com/lltiaor/areal_npu:v1.0.5-a2"
 runner = "linux-aarch64-a2-8"
 timeout = 170
 docs = [
   "https://github.com/areal-project/AReaL/blob/main/docs/zh/tutorial/installation_npu.md",
 ]
-routes."official-image+source" = "swr.cn-north-4.myhuaweicloud.com/lltiaor/areal_npu:v1.0.5-a2"
 
-[ktransformers]
+[ktransformers.source]
+image = "swr.cn-north-4.myhuaweicloud.com/lltiaor/sglang:main-cann9.0.0-a3"
 runner = "linux-aarch64-a3-800i-8"
-timeout = 360
 visible_cards = 1
+timeout = 360
 docs = [
   "https://github.com/kvcache-ai/ktransformers/blob/main/doc/en/DeepSeek-V4-Flash_tutorial_for_Ascend_NPU.md",
 ]
-routes."prebuilt-image+source" = "swr.cn-north-4.myhuaweicloud.com/lltiaor/sglang:main-cann9.0.0-a3"
 
-[slime]
-# Extra host RAM for checkpoint saving. Keep the upstream four-device topology.
+# Eight-device runner, all dies visible: TP=8 and eight rollout engines.
+[slime.pip]
+image = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12"
 runner = "linux-aarch64-a3-800i-8"
-visible_cards = 4
+visible_cards = 8
 timeout = 360
 docs = [
   "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/get_started/quick_start.md",
   "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/supported_models.md",
 ]
-routes."pip" = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12"
-routes.docker = ""  # Optional: supply a prebuilt A3 image at dispatch.
+
+# Built from docker/Dockerfile.a3.ubuntu22.04.cann910.latest at main by the
+# TTFHW doc-test-build-slime workflow; the a3-main alias tracks the newest build.
+[slime.docker]
+image = "swr.cn-north-4.myhuaweicloud.com/lltiaor/slime-ascend:9.1.0-a3-py3.12-ac8036e43df8"
+runner = "linux-aarch64-a3-800i-8"
+visible_cards = 8
+timeout = 360
+docs = [
+  "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/get_started/quick_start.md",
+  "https://raw.gitcode.com/Ascend/slime-ascend/raw/main/docs/supported_models.md",
+]

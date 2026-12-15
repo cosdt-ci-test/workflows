@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the documented slime-ascend Qwen3-8B NPU example."""
 
+from contextlib import nullcontext
 import json
 import os
 import re
@@ -501,11 +502,17 @@ def verify(steps, meta, cann):
     with tempfile.TemporaryDirectory(dir=CHECKPOINT_ROOT, prefix=prefix) as directory:
         print(f"Temporary checkpoint directory: {directory}", flush=True)
         train = render(TRAIN, meta["allocated_npu_count"]).replace("__SAVE_DIR__", directory)
-        rc = run_step(
-            steps, "colocate GRPO 训练",
-            ["bash", "-c", cann, "cann", "bash", "-c", train],
-            log_name, TRAIN_TIMEOUT, f"完成 {ROLLOUTS} 个 rollout",
-        )
+        diagnostics = nullcontext()
+        if INSTALL_MODE == "docker":
+            from checkpoint_trace import trace_save
+
+            diagnostics = trace_save(LOG_DIR, Path(directory), meta)
+        with diagnostics:
+            rc = run_step(
+                steps, "colocate GRPO 训练",
+                ["bash", "-c", cann, "cann", "bash", "-c", train],
+                log_name, TRAIN_TIMEOUT, f"完成 {ROLLOUTS} 个 rollout",
+            )
         meta["checkpoints"] = sorted(path.name for path in Path(directory).glob("iter_*"))
         record_space("after_training")
     record_space("after_cleanup")

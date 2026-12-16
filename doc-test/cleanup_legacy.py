@@ -1,13 +1,13 @@
-"""One-off, allowlisted cleanup on ARC's default NFS mount. No user-supplied paths."""
+"""Read-only inventory of five legacy cache directories on the ARC NFS mount."""
+from collections import Counter
 from datetime import datetime, timezone
-import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
-from urllib.request import Request, urlopen
+import time
 
 CACHE = Path("/root/.cache")
 COMMIT = "ac8036e43df859c436dc49aabd1a7d6efbf34811"
@@ -31,16 +31,6 @@ CHECKPOINTS = {
             "49614943434-1-docker-5_jirsny", "49830810965-1-docker-vv7krnvc"],
 }
 DIR_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
-
-
-def check_idle():
-    for status in ("in_progress", "queued", "waiting", "pending", "requested"):
-        url = ("https://api.github.com/repos/cosdt-ci-test/workflows/actions/workflows/"
-               f"doc-test.yml/runs?status={status}&per_page=1")
-        req = Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
-        with urlopen(req, timeout=20) as response:
-            if json.load(response)["total_count"]:
-                raise RuntimeError(f"doc-test is {status}; retry cleanup after it finishes")
 
 
 def fingerprint():
@@ -77,154 +67,204 @@ def timestamp(value):
     return datetime.strptime("2026-" + value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
 
 
-def inspect_tree(fd, conversion, prefix=""):
-    """Reject the entire candidate on unexpected layout, links or unrelated files."""
-    plan = []
-    for name in sorted(os.listdir(fd)):
-        rel = prefix + name
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISDIR(info.st_mode):
-            allowed = {"release"} if conversion else {"iter_0000001", "rollout"}
-            if rel not in allowed:
-                raise ValueError("unexpected subdirectory")
-            child = opened(fd, name, DIR_FLAGS)
-            try:
-                plan.extend(inspect_tree(child, conversion, rel + "/"))
-            finally:
-                os.close(child)
+TARGETS = ("probe", "torch-dist", "checkpoints", "cargo", "bazel")
+FIRST_RUN = timestamp("12-14 11:15:28")  # 49273540280, not a file creation date
+CARGO_CONFIG = b"""[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[net]
+git-fetch-with-cli = true
+"""
+
+
+class Usage:
+    def __init__(self):
+        self.counts = Counter()
+        self.owners = Counter()
+        self.first = self.last = None
+
+    def add(self, info, duplicate):
+        self.owners[f"{info.st_uid}:{info.st_gid}"] += 1
+        if not duplicate:
+            self.counts["allocated_bytes"] += info.st_blocks * 512
+        if stat.S_ISREG(info.st_mode):
+            self.counts["files"] += 1
+            self.counts["hardlinked"] += int(info.st_nlink > 1)
+            if not duplicate:
+                self.counts["logical_bytes"] += info.st_size
+            when = info.st_mtime
+            self.counts["older_files"] += int(when < FIRST_RUN)
+            self.first = min(self.first, when) if self.first is not None else when
+            self.last = max(self.last, when) if self.last is not None else when
+        elif stat.S_ISLNK(info.st_mode):
+            self.counts["symlinks"] += 1
+        elif stat.S_ISDIR(info.st_mode):
+            self.counts["dirs"] += 1
         else:
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("link or special file")
-            if rel != "latest_checkpointed_iteration.txt" and not (
-                rel == "rollout/global_dataset_state_dict_1.pt" and not conversion
-            ) and not (prefix in ("release/", "iter_0000001/") and
-                       re.fullmatch(r"(__[0-7]_0\.distcp|\.metadata|metadata\.json|common\.pt)", name)):
-                raise ValueError("unrecognized checkpoint file")
-            probe = opened(fd, name, os.O_PATH)
-            os.close(probe)
-        plan.append((rel, info))
-    return plan
+            self.counts["special"] += 1
+
+    def summary(self):
+        def utc(t):
+            return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds") if t is not None else "-"
+        return dict(self.counts, owners=self.owners, earliest=utc(self.first), latest=utc(self.last))
 
 
-def remove_empty(fd, name, report):
+def matches(fd, name, expected, info):
+    if info.st_nlink != 1 or info.st_size > 1024:
+        return False
+    with os.fdopen(opened(fd, name, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        return os.fstat(stream.fileno()) == info and stream.read(1025).strip() == expected.strip()
+
+
+def inspect(root, key, name, nested):
+    """Count st_blocks per inode within this target. Never follow symlinks or cross mounts."""
     try:
-        os.rmdir(name, dir_fd=fd)
-        report(f"Removed empty directory: {name}")
-    except OSError as exc:
-        if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
-            report(f"Kept non-empty directory: {name}")
-        elif exc.errno != errno.ENOENT:
-            raise
+        fd = opened(root, name, DIR_FLAGS)
+    except FileNotFoundError:
+        return {"status": "absent"}
+    except (OSError, ValueError) as exc:
+        return {"status": f"skipped: {exc}"}
 
+    total = Usage()
+    children = {}
+    seen = set()
+    checks = {}
+    candidates = {}
+    if name == "torch-dist":
+        for mount, cards, run, start, end in CONVERSIONS:
+            if key == mount:
+                path = f"Qwen3-8B_torch_dist_a3_{COMMIT}_{cards}npu"
+                candidates[path] = (cards, run, timestamp(start) - 120, timestamp(end) + 120)
+    deadline = time.monotonic() + 105
+    visited = 0
+    issues = Counter()
 
-def clean(root, key, apply, report):
-    def visit(parent, name, operation):
-        try:
-            fd = opened(parent, name, DIR_FLAGS)
-            try:
-                operation(fd)
-            finally:
-                os.close(fd)
-        except FileNotFoundError:
-            report(f"Absent: {name}")
-        except (ValueError, OSError) as exc:
-            report(f"Skipped {name}: {exc}")
-
-    def marker(fd):
-        name = "marker"
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != 6:
-            raise ValueError("unexpected marker type or size")
-        if abs(info.st_mtime - timestamp("12-14 11:22:08")) > 60:
-            raise ValueError("marker timestamp does not match run 49273540280")
-        with os.fdopen(opened(fd, name, os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
-            if f.read(7) != b"probe\n" or os.fstat(f.fileno()) != info:
-                raise ValueError("marker changed")
-        if os.stat(name, dir_fd=fd, follow_symlinks=False) != info:
-            raise ValueError("marker changed")
-        if apply:
-            os.unlink(name, dir_fd=fd)
-            report("Removed probe/marker")
-        else:
-            report("Would remove probe/marker")
-
-    def prune(parent, name, conversion=None):
-        def candidate(fd):
-            plan = inspect_tree(fd, conversion)
-            if conversion and plan:
-                _, cards, run, start, end = conversion
-                for rel, info in plan:
-                    if not timestamp(start) - 120 <= info.st_mtime <= timestamp(end) + 120:
-                        raise ValueError(f"mtime outside run {run}")
-                    if rel.startswith("release/__") and int(rel.split("__")[1].split("_")[0]) >= cards:
-                        raise ValueError("unexpected rank")
-                if not any(rel == "latest_checkpointed_iteration.txt" for rel, _ in plan):
-                    raise ValueError("no release marker")
-                with os.fdopen(opened(fd, "latest_checkpointed_iteration.txt", os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
-                    if f.read(16).strip() != b"release":
-                        raise ValueError("unexpected release marker")
-            size = sum(i.st_blocks * 512 for _, i in plan)
-            report(f"{'Cleaning' if apply else 'Would clean'} {name}: {size / 2**30:.3f} GiB")
-            if not apply:
-                return
-            if inspect_tree(fd, conversion) != plan:
-                raise ValueError("contents changed before cleanup")
-            for rel, info in plan:
-                if stat.S_ISDIR(info.st_mode):
-                    remove_empty(fd, rel, report)
+    def visit(parent, prefix, group=None):
+        nonlocal visited
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                visited += 1
+                if visited > 250_000 or time.monotonic() > deadline:
+                    raise TimeoutError("scan budget reached")
+                rel = prefix + entry.name
+                if CACHE / name / rel in nested:
+                    issues["mounts_skipped"] += 1
                     continue
-                folder, _, leaf = rel.rpartition("/")
-                current = opened(fd, folder, DIR_FLAGS) if folder else os.dup(fd)
                 try:
-                    if os.stat(leaf, dir_fd=current, follow_symlinks=False) != info:
-                        raise ValueError("file changed during cleanup")
-                    os.unlink(leaf, dir_fd=current)
-                finally:
-                    os.close(current)
-            if not os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=parent, follow_symlinks=False)):
-                raise ValueError("directory changed during cleanup")
-            remove_empty(parent, name, report)
-        visit(parent, name, candidate)
+                    info = entry.stat(follow_symlinks=False)
+                    if info.st_dev != base.st_dev:
+                        issues["mounts_skipped"] += 1
+                        continue
+                    inode = (info.st_dev, info.st_ino)
+                    duplicate = inode in seen
+                    if info.st_nlink > 1 and not stat.S_ISDIR(info.st_mode):
+                        seen.add(inode)
+                    total.add(info, duplicate)
+                    bucket = group
+                    if bucket is None:
+                        label = entry.name if stat.S_ISDIR(info.st_mode) else "(direct files)"
+                        bucket = children.setdefault(label, Usage())
+                    bucket.add(info, duplicate)
+                    if name == "checkpoints" and rel in ("slime/" + n for n in CHECKPOINTS.get(key, [])):
+                        checks[rel] = "historical job name" if stat.S_ISDIR(info.st_mode) else "unexpected type"
+                    if stat.S_ISDIR(info.st_mode):
+                        child = opened(parent, entry.name, DIR_FLAGS)
+                        try:
+                            visit(child, rel + "/", bucket)
+                        finally:
+                            os.close(child)
+                    elif stat.S_ISREG(info.st_mode):
+                        if name == "cargo" and rel == "config.toml":
+                            checks[rel] = "matches Slime" if matches(parent, entry.name, CARGO_CONFIG, info) else "different or linked"
+                        if name == "probe" and rel == "marker":
+                            ok = (key == A2 and abs(info.st_mtime - timestamp("12-14 11:22:08")) <= 60
+                                  and info.st_size == 6 and matches(parent, entry.name, b"probe\n", info))
+                            checks[rel] = "matches run 49273540280" if ok else "not confirmed"
+                        top, _, leaf = rel.partition("/")
+                        if top in candidates and leaf == "latest_checkpointed_iteration.txt":
+                            checks[rel] = "release" if matches(parent, entry.name, b"release", info) else "unexpected"
+                except TimeoutError:
+                    raise
+                except (ValueError, OSError) as exc:
+                    issues[type(exc).__name__] += 1
 
-    def conversions(fd):
-        for entry in CONVERSIONS:
-            if entry[0] == key:
-                prune(fd, f"Qwen3-8B_torch_dist_a3_{COMMIT}_{entry[1]}npu", entry)
+    try:
+        base = os.fstat(fd)
+        total.add(base, False)
+        visit(fd, "")
+    except (TimeoutError, OSError, RecursionError) as exc:
+        issues[type(exc).__name__] += 1
+    finally:
+        os.close(fd)
+    for path, (cards, run, start, end) in candidates.items():
+        item = children.get(path)
+        if item is None:
+            continue
+        ok = (item.first is not None and start <= item.first <= item.last <= end
+              and checks.get(path + "/latest_checkpointed_iteration.txt") == "release"
+              and not any(item.counts[k] for k in ("symlinks", "hardlinked", "special")) and not issues)
+        checks[path] = f"{cards} NPU, run {run}: " + ("name/time/marker match" if ok else "unconfirmed")
+    return {"status": "partial" if issues else "present", "issues": issues,
+            "directory_owner": f"{base.st_uid}:{base.st_gid}", "checks": checks,
+            "total": total.summary(), "children": {k: v.summary() for k, v in children.items()}}
 
-    def checkpoints(fd):
-        def slime(child):
-            for name in CHECKPOINTS[key]:
-                prune(child, name)
-        visit(fd, "slime", slime)
-        if apply:
-            remove_empty(fd, "slime", report)
 
-    if key == A2:
-        visit(root, "probe", marker)
-        if apply:
-            remove_empty(root, "probe", report)
-    elif key in CHECKPOINTS:
-        visit(root, "torch-dist", conversions)
-        if apply:
-            remove_empty(root, "torch-dist", report)
-        visit(root, "checkpoints", checkpoints)
-    else:
-        report("Unknown mount; skipped")
+def main():
+    key = fingerprint()
+    nested = {Path(line.split()[4]) for line in Path("/proc/self/mountinfo").read_text().splitlines()}
+    label = os.environ["LABEL"]
+    print(f"Read-only preview: {label}, mount {key}", flush=True)
+    result = {}
+    root = os.open(CACHE, DIR_FLAGS)
+    try:
+        for name in TARGETS:
+            print(f"Inspecting {name}", flush=True)
+            result[name] = inspect(root, key, name, nested)
+    finally:
+        os.close(root)
+
+    def safe(value):
+        return re.sub(r"[^a-zA-Z0-9_. /:()-]", "_", value)[:180]
+
+    lines = [f"### Cache preview · {label} · `{key}`", "",
+             "Read-only. File mtimes in UTC. Older = before 2026-12-14 11:15:28 UTC.",
+             "Usage is not reclaimable space. Do not sum repeated mount IDs or parent/child rows.", "",
+             "| Path | Status | Allocated GiB | Logical GiB | Files | Links (sym/hard) | Older | UID:GID | First / last |",
+             "|---|---|---:|---:|---:|---|---:|---|---|"]
+
+    def row(path, status, usage):
+        u = Counter(usage)
+        owners = ", ".join(sorted(usage.get("owners", {}))[:6])
+        lines.append(f"| `{safe(path)}` | {safe(status)} | {u['allocated_bytes']/2**30:.6f} | "
+                     f"{u['logical_bytes']/2**30:.6f} | {u['files']} | {u['symlinks']}/{u['hardlinked']} | "
+                     f"{u['older_files']} | {owners} | {u['earliest']} / {u['latest']} |")
+
+    notes = []
+    for name, item in result.items():
+        if "total" not in item:
+            lines.append(f"| `{name}` | {safe(item['status'])} | — | — | — | — | — | — | — |")
+            continue
+        row(name, item["status"], item["total"])
+        children = sorted(item["children"].items(), key=lambda pair: -pair[1].get("allocated_bytes", 0))
+        for path, usage in children[:15]:
+            row(name + "/" + path, "part of " + name, usage)
+        for path, finding in item["checks"].items():
+            notes.append(f"- `{safe(name + '/' + path)}` — {finding}")
+        if item["issues"]:
+            notes.append(f"- {name}: {dict(item['issues'])}")
+    lines.extend(["", "#### Historical evidence (not proof of exclusive ownership)", "",
+                  *notes, "", "Full first-level breakdown, exact byte counts and owners in cache-preview.json."])
+    text = "\n".join(lines) + "\n"
+    print(text)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+        stream.write(text)
+    Path("cache-preview.json").write_text(
+        json.dumps(dict(label=label, mount=key, directories=result), indent=2), encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":
-    apply = os.environ.get("APPLY") == "true"
-    key = fingerprint()
-    if apply:
-        check_idle()
-    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-        def report(message):
-            print(message, flush=True)
-            print("- " + message, file=summary, flush=True)
-
-        report(f"{os.environ['LABEL']} / {key} / {'apply' if apply else 'preview'}")
-        root = os.open(CACHE, DIR_FLAGS)
-        try:
-            clean(root, key, apply, report)
-        finally:
-            os.close(root)
+    main()

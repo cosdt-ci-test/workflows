@@ -90,7 +90,7 @@ def probe_npu():
     (LOG_DIR / "hbm.json").write_text(json.dumps(hbm))
 
 
-def prepare_model():
+def download_model():
     from huggingface_hub import snapshot_download
     from huggingface_hub.errors import HfHubHTTPError
 
@@ -113,6 +113,17 @@ def prepare_model():
             print(f"HF-Mirror returned HTTP 429. Waiting {delay}s before attempt {attempt + 1}/3.")
             time.sleep(delay)
 
+    return model_path
+
+
+def prepare_model():
+    from cluster_cache import check_model, lookup, readable
+
+    def validate(folder):
+        check_model(folder)
+        readable(folder / "preprocessor_config.json")
+
+    model_path = lookup(MODEL_ID, validate) or download_model()
     index = json.loads((model_path / "model.safetensors.index.json").read_text(encoding="utf-8"))
     shards = set(index["weight_map"].values())
     if not shards:
@@ -180,6 +191,12 @@ def read_training_log(log_path):
 
 
 def verify(steps, meta):
+    from cluster_cache import lookup, readable
+
+    def validate_geometry(folder):
+        for split in ("train", "validation", "test"):
+            readable(folder / "data" / f"{split}-00000-of-00001.parquet")
+
     # Split eight A2 devices evenly between rollout and actor.
     # Run 49614943434: 32 GiB 910B4 ran out of HBM during HCCL broadcast.
     small = min(meta["hbm_mib"]) <= 32 * 1024
@@ -197,6 +214,9 @@ def verify(steps, meta):
         "++train_dataset.setup_timeout=300",
         f"++total_train_steps={train_steps}",
     ]
+    dataset = lookup(DATASET_ID, validate_geometry, dataset=True)
+    if dataset:
+        command.extend([f"train_dataset.path={dataset}", f"valid_dataset.path={dataset}"])
     if small:
         command.append("++actor.mindspeed.swap_optimizer=true")
     print(f"Training command: {command[6:]}", flush=True)

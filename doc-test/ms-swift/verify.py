@@ -252,6 +252,20 @@ PY
             "summary": f"is_torch_npu_available=True, expected={allocated_npu}, NPROC={effective_nproc}",
         })
 
+        from cluster_cache import lookup, readable
+
+        cached_model = lookup(model_id)
+        if cached_model:
+            model_id = str(WORK_DIR / Path(model_id).name)
+            Path(model_id).symlink_to(cached_model, target_is_directory=True)
+        repo, separator, count = dataset_id.partition("#")
+        if repo == "AI-ModelScope/alpaca-gpt4-data-zh":
+            dataset = lookup(repo, lambda path: readable(path / "train.csv"), dataset=True)
+            if dataset:
+                local = WORK_DIR / "train.csv"
+                local.symlink_to(dataset / "train.csv")
+                dataset_id = f"{local}{separator}{count}"
+
         # 3. LoRA SFT (matching doc flags, bounded via max_steps & dataset slice)
         sft_out = WORK_DIR / "output"
         step3_env = env.copy()

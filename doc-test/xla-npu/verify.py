@@ -26,8 +26,8 @@ BUILD = r"""
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends wget curl git tar xz-utils build-essential cmake ca-certificates ca-certificates-java openjdk-17-jre-headless
 python3 --version
-# Keep Bazel's build tree on the Pod disk and share only dependency downloads.
-printf '\nstartup --output_user_root=/tmp/xla-bazel\ncommon --repository_cache=/root/.cache/bazel/repository\n' >> "$HOME/.bazelrc"
+# Keep Bazel's build tree on the Pod disk including downloaded dependencies.
+printf '\nstartup --output_user_root=/tmp/xla-bazel\ncommon --repository_cache=/tmp/xla-bazel/repository\n' >> "$HOME/.bazelrc"
 # Use Java's system CA store, including locally installed cluster certificates.
 update-ca-certificates
 truststore=/etc/ssl/certs/java/cacerts

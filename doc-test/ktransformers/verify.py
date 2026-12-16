@@ -4,7 +4,6 @@
 from collections import deque
 import json
 import os
-import shutil
 import signal
 import subprocess
 import time
@@ -38,123 +37,45 @@ set -eo pipefail
 export PYTHONPATH="$DSV4_WORKSPACE/download-tools:${PYTHONPATH:-}"
 python3 -u - <<'PY'
 import hashlib
-import json
 import os
 import shutil
-import subprocess
-import time
 from pathlib import Path
-from modelscope import snapshot_download
-
-MARKER = Path(os.environ.get("KT_CACHE_MARKER", "/root/.cache/ktransformers-cache.json"))
-W8A8_ID = os.environ["W8A8_ID"]
-GGUF_ID = os.environ["GGUF_ID"]
-root = Path(os.environ["DSV4_MODEL_ROOT"])
-weights = root / "DeepSeek-V4-Flash-W8A8"
-gguf = Path(os.environ["DSV4_GGUF_DIR"])
-hit_file = Path(os.environ.get("KT_CACHE_HIT_FILE", "/tmp/kt-cache-hit"))
+from cluster_cache import check_weights, lookup, readable
 
 
-def link(destination, source):
-    if destination.is_symlink():
-        destination.unlink()
-    elif destination.exists():
-        shutil.rmtree(destination)
-    destination.symlink_to(Path(source).resolve(), target_is_directory=True)
+def validate_weights(folder, cache_root=None):
+    readable(folder / "config.json", cache_root)
+    check_weights(folder, root=cache_root)
 
 
-def download(repo, destination, **options):
-    for attempt in range(1, 4):
-        print(f"Downloading {repo}, attempt {attempt}/3")
-        try:
-            snapshot = snapshot_download(repo, **options)
-            break
-        except Exception as error:
-            if attempt == 3:
-                raise
-            delay = 30 * attempt
-            print(f"{repo}: {error}. Retrying in {delay}s")
-            time.sleep(delay)
-    link(destination, snapshot)
-    return Path(snapshot).resolve()
-
-
-state = {}
-if MARKER.is_file():
-    try:
-        state = json.loads(MARKER.read_text())
-    except ValueError:
-        state = {}
-
-files = state.get("files") or {}
-hit = (
-    state.get("w8a8_id") == W8A8_ID
-    and state.get("gguf_id") == GGUF_ID
-    and bool(files)
-    and all(Path(name).is_file() and Path(name).stat().st_size == size
-            for name, size in files.items())
-)
-if hit:
-    link(weights, state["w8a8_snapshot"])
-    link(gguf, state["gguf_snapshot"])
-    print(f"Cache hit: {len(files)} files already validated in "
-          f"{state.get('cache_device') or 'shared cache'}")
-    hit_file.write_text("1")
-else:
-    hit_file.write_text("0")
-    download(W8A8_ID, weights)
-    index = json.loads((weights / "model.safetensors.index.json").read_text())
-    shards = set(index["weight_map"].values())
-    if not shards or any(not (weights / name).stat().st_size for name in shards):
-        raise SystemExit("Incomplete W8A8 weights")
-    print(f"Found all {len(shards)} W8A8 shards")
-    download(GGUF_ID, gguf, allow_patterns=["SHA256SUMS", "dsv4_layer*_mxfp4.gguf"])
-    manifest = (gguf / "SHA256SUMS").read_bytes()
+def validate_gguf(folder, cache_root=None):
+    manifest = readable(folder / "SHA256SUMS", cache_root).read_bytes()
     if hashlib.sha256(manifest).hexdigest() != "4df64c3f169833291892a1595021f72ad4bee4c0021d1b909c48c79fa47e2285":
-        raise SystemExit("Community GGUF manifest changed. Review SHA256SUMS before use.")
-PY
-if [ "$(cat /tmp/kt-cache-hit 2>/dev/null)" = "1" ]; then
-  echo "Skipping GGUF checksum re-check: cached files were validated on a previous run"
-else
-  cd "$DSV4_GGUF_DIR"
-  sha256sum --check SHA256SUMS
-  python3 -u - <<'PY'
-import json
-import os
-import subprocess
-from pathlib import Path
+        raise ValueError("Unexpected community GGUF manifest")
+    for line in manifest.decode().splitlines():
+        readable(folder / line.split(maxsplit=1)[1].lstrip("*"), cache_root)
 
-marker = Path(os.environ.get("KT_CACHE_MARKER", "/root/.cache/ktransformers-cache.json"))
+
 root = Path(os.environ["DSV4_MODEL_ROOT"])
-gguf = Path(os.environ["DSV4_GGUF_DIR"]).resolve()
-weights = (root / "DeepSeek-V4-Flash-W8A8").resolve()
-try:
-    device = subprocess.check_output(["df", "-P", "/root/.cache"], text=True).splitlines()[1].split()[0]
-except (OSError, IndexError):
-    device = ""
-files = {}
-for line in (gguf / "SHA256SUMS").read_text().splitlines():
-    parts = line.split()
-    if len(parts) == 2:
-        path = gguf / parts[1]
-        files[str(path)] = path.stat().st_size
-index = json.loads((weights / "model.safetensors.index.json").read_text())
-for name in sorted(set(index["weight_map"].values())):
-    path = weights / name
-    files[str(path)] = path.stat().st_size
-marker.parent.mkdir(parents=True, exist_ok=True)
-marker.write_text(json.dumps({
-    "w8a8_id": os.environ["W8A8_ID"],
-    "gguf_id": os.environ["GGUF_ID"],
-    "w8a8_snapshot": str(weights),
-    "gguf_snapshot": str(gguf),
-    "cache_device": device,
-    "files": files,
-}, indent=2))
-print(f"Recorded {len(files)} validated cache files in {marker}")
+for repo, destination, validate, required, patterns in [
+    (os.environ["W8A8_ID"], root / "DeepSeek-V4-Flash-W8A8", validate_weights, 300, None),
+    (os.environ["GGUF_ID"], Path(os.environ["DSV4_GGUF_DIR"]), validate_gguf, 150,
+     ["SHA256SUMS", "dsv4_layer*_mxfp4.gguf"]),
+]:
+    snapshot = lookup(repo, validate)
+    if not snapshot:
+        tmp = Path(os.environ["DOC_TEST_TMP"])
+        free = shutil.disk_usage(tmp).free // 1024**3
+        if free < required:
+            raise SystemExit(f"Missing cluster weights for {repo}; {free} GiB local space, "
+                             f"need {required} GiB. Pre-stage this model on the cluster.")
+        from modelscope import snapshot_download
+        snapshot = Path(snapshot_download(repo, cache_dir=str(tmp / "modelscope"), allow_patterns=patterns))
+        validate(snapshot, tmp)
+    destination.symlink_to(snapshot, target_is_directory=True)
 PY
-fi
-rm -f /tmp/kt-cache-hit
+cd "$DSV4_GGUF_DIR"
+sha256sum --check SHA256SUMS
 """
 
 SETUP = r"""
@@ -309,34 +230,8 @@ def main():
             return 1
         WORK.mkdir(parents=True, exist_ok=True)
         (WORK / "apt-archives/partial").mkdir(parents=True, exist_ok=True)
-        # Avoid downloading weights into the container if ARC missed the mount.
-        cache = Path("/root/.cache")
-        mounts = Path("/proc/self/mountinfo").read_text().splitlines()
-        if not any(line.split()[4] == str(cache) for line in mounts):
-            raise RuntimeError("Missing shared cache mount at /root/.cache")
-        # Local links preserve the upstream layout without copying ModelScope weights.
         models = WORK / "models"
         models.mkdir(parents=True, exist_ok=True)
-        free_gib = shutil.disk_usage(cache).free // 1024**3
-        try:
-            cache_device = subprocess.check_output(
-                ["df", "-P", str(cache)], text=True,
-            ).splitlines()[1].split()[0]
-        except (OSError, IndexError):
-            cache_device = ""
-        print(f"Shared cache: {cache} ({free_gib} GiB free)", flush=True)
-        result["meta"]["cache_free_gib"] = free_gib
-        result["meta"]["cache_device"] = cache_device
-        # W8A8 is 274 GiB and the GGUF set 137 GiB; keep headroom for the
-        # other jobs sharing the same SFS instance.
-        required_gib = int(os.environ.get("KT_CACHE_REQUIRED_GIB", "450"))
-        result["meta"]["cache_required_gib"] = required_gib
-        if free_gib < required_gib:
-            record(
-                result, "Check shared cache capacity", time.monotonic(), False,
-                f"{free_gib} GiB free < {required_gib} GiB needed on {cache_device or cache}",
-            )
-            return 1
         tmp = WORK / "tmp"
         tmp.mkdir(exist_ok=True)
         # Any non-root subprocess (apt's _apt user, builds, serve.sh) needs a writable TMPDIR.
@@ -356,7 +251,7 @@ def main():
         git_env = dict(env, GIT_TERMINAL_PROMPT="0")
         if not run_step(result, "获取源码与安装系统依赖", "prepare.log", ["bash", "-c", PREPARE], 1800, git_env):
             return 1
-        if not run_step(result, "下载 W8A8 和社区 GGUF 并校验", "download.log", ["bash", "-c", DOWNLOAD], 10800, env):
+        if not run_step(result, "读取并校验 W8A8 和社区 GGUF", "download.log", ["bash", "-c", DOWNLOAD], 10800, env):
             return 1
         result["meta"]["weights_path"] = str((models / "DeepSeek-V4-Flash-W8A8").resolve())
         result["meta"]["gguf_path"] = str((models / "gguf").resolve())

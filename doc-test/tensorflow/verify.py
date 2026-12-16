@@ -13,7 +13,7 @@ WORK = Path("/tmp/tensorflow-test")
 
 INSTALL = r"""
 set -eo pipefail
-export MAMBA_ROOT_PREFIX=/root/.cache/micromamba
+export MAMBA_ROOT_PREFIX="$DOC_TEST_TMP/micromamba"
 export PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple
 export PIP_DEFAULT_TIMEOUT=90 PIP_RETRIES=5
 apt-get -o Acquire::Retries=3 update

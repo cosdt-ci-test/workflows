@@ -119,7 +119,7 @@ def probe_npu():
             raise SystemExit(f"NPU tensor check failed on {device}")
 
 
-def prepare_model():
+def download_model():
     try:
         from modelscope import snapshot_download
     except ImportError as error:
@@ -144,6 +144,19 @@ def prepare_model():
             )
             time.sleep(30)
 
+    return model_path
+
+
+def prepare_model():
+    from cluster_cache import check_weights, lookup, readable
+
+    def validate(folder):
+        for name in MODEL_FILES + ("tokenizer/tokenizer_config.json", "tokenizer_2/tokenizer_config.json"):
+            readable(folder / name)
+        for name in SHARD_INDEXES:
+            check_weights(folder, name)
+
+    model_path = lookup(MODEL_ID, validate) or download_model()
     required = set(MODEL_FILES)
     for index_name in SHARD_INDEXES:
         index = json.loads((model_path / index_name).read_text(encoding="utf-8"))

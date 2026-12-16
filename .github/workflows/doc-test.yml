@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: all, comma-separated projects/routes, or cache-probe alone
+        description: all or comma-separated projects/routes
         type: string
         required: true
         default: all
@@ -20,40 +20,7 @@ permissions:
   contents: read
 
 jobs:
-  cache-probe:
-    if: inputs.target == 'cache-probe'
-    name: Default cache (${{ matrix.label }})
-    runs-on: ${{ matrix.label }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: linux-aarch64-a2-8
-            image: swr.cn-north-4.myhuaweicloud.com/lltiaor/areal_npu:v1.0.5-a2
-          - label: linux-aarch64-a3-800i-2
-            image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-          - label: linux-aarch64-a3-800i-8
-            image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    # No container options or cache overrides. Inspect the defaults provided by ARC.
-    container:
-      image: ${{ matrix.image }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Inspect mounts and read cached model files
-        env:
-          PROBE_LABEL: ${{ matrix.label }}
-        run: python3 -B doc-test/cache_probe.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cache-probe-${{ matrix.label }}-${{ github.run_attempt }}
-          path: cache-probe.md
-          retention-days: 14
-
   doc-monitor:
-    if: inputs.target != 'cache-probe'
     outputs:
       matrix: ${{ steps.routes.outputs.matrix }}
     name: doc-monitor
@@ -104,7 +71,7 @@ jobs:
 
   verify:
     needs: doc-monitor
-    if: ${{ !cancelled() && inputs.target != 'cache-probe' && needs.doc-monitor.outputs.matrix != '' }}
+    if: ${{ !cancelled() && needs.doc-monitor.outputs.matrix != '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.doc-monitor.outputs.matrix) }}
@@ -123,7 +90,6 @@ jobs:
         --volume=/usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro
         --volume=/usr/local/dcmi:/usr/local/dcmi:ro
         --volume=/etc/ascend_install.info:/etc/ascend_install.info:ro
-        --volume=/data/ci-cache/doc-test:/root/.cache
     env:
       PROJECT: ${{ matrix.project }}
       INSTALL_MODE: ${{ matrix.mode }}

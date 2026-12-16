@@ -66,10 +66,9 @@ conda activate slime-ascend
 python3 -u "$1" adapt-a3-install
 bash scripts/quick_install.ci-a3.sh
 """
-CACHE = "/root/.cache/torch-dist"
 INPUTS = "/tmp/doc-test-inputs"
 MODEL_DIR = f"{INPUTS}/Qwen3-8B"
-CHECKPOINT_ROOT = Path("/root/.cache/checkpoints/slime")
+CHECKPOINT_ROOT = Path("/root/.cache/cosdt-ci-test/doc-test/checkpoints/slime")
 DATA_DIR = f"{INPUTS}/dapo-math-17k"
 EVAL_DIR = f"{INPUTS}/aime-2024"
 ROLLOUTS = int(os.environ.get("MAX_ROLLOUTS", "2"))
@@ -101,17 +100,23 @@ test -d /workspace/sglang
 DOWNLOAD = r"""
 set -euo pipefail
 export HF_ENDPOINT=https://hf-mirror.com
-mkdir -p __CACHE__
 python3 - <<'PY'
 from pathlib import Path
 from huggingface_hub import snapshot_download
+from cluster_cache import lookup, readable
 
 for repo, kind, link in [
     ("__MODEL_ID__", "model", "__MODEL_DIR__"),
     ("zhuzilin/dapo-math-17k", "dataset", "__DATA_DIR__"),
     ("zhuzilin/aime-2024", "dataset", "__EVAL_DIR__"),
 ]:
-    snapshot = snapshot_download(repo_id=repo, repo_type=kind)
+    if kind == "model":
+        snapshot = lookup(repo)
+    else:
+        filename = repo.split("/")[-1] + ".jsonl"
+        snapshot = lookup(repo, lambda folder: readable(folder / filename), dataset=True)
+    if not snapshot:
+        snapshot = snapshot_download(repo_id=repo, repo_type=kind)
     path = Path(link)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.symlink_to(Path(snapshot).resolve(), target_is_directory=True)
@@ -126,7 +131,7 @@ set -euo pipefail
 cd __REPO__
 source scripts/models/qwen3-8B.sh
 export PYTHONPATH="/workspace/Megatron-LM:/workspace/Megatron-Bridge/src${PYTHONPATH:+:$PYTHONPATH}"
-if [ -s __TORCH_DIST__/latest_checkpointed_iteration.txt ] && [ -d __TORCH_DIST__/release ]; then
+if [ "$SLIME_REUSE_CONVERTED" = 1 ]; then
   echo "reusing converted checkpoint at __TORCH_DIST__"
 else
   torchrun --nproc-per-node __CARDS__ tools/convert_hf_to_torch_dist.py \
@@ -308,10 +313,9 @@ def probe_npu():
 
 def render(template, cards):
     return (
-        template.replace("__CACHE__", CACHE)
-        .replace("__MODEL_ID__", MODEL_ID)
+        template.replace("__MODEL_ID__", MODEL_ID)
         .replace("__MODEL_DIR__", MODEL_DIR)
-        .replace("__TORCH_DIST__", f"{CACHE}/Qwen3-8B_torch_dist_a3_{os.environ['SLIME_ASCEND_COMMIT']}_{cards}npu")
+        .replace("__TORCH_DIST__", os.environ["SLIME_CONVERTED"])
         .replace("__DATA_DIR__", DATA_DIR)
         .replace("__EVAL_DIR__", EVAL_DIR)
         .replace("__ROLLOUTS__", str(ROLLOUTS))
@@ -355,7 +359,7 @@ def adapt_rust_installer(install):
     if not found or not command:
         raise SystemExit("Review the upstream Slime rustup installation block.")
     cargo_setup = r"""export RUSTUP_HOME="$rust_dir/rustup"
-rust_cache=/root/.cache/cargo
+rust_cache="$DOC_TEST_TMP/cargo"
 export CARGO_HOME="$rust_cache"
 mkdir -p "$CARGO_HOME"
 cat > "$CARGO_HOME/config.toml" <<'CARGO_CONFIG'
@@ -488,9 +492,6 @@ def prepare(steps, meta, cann):
 
 def verify(steps, meta, cann):
     log_name = "train.log"
-    if not any(line.split()[4] == "/root/.cache" for line in Path("/proc/self/mountinfo").read_text().splitlines()):
-        raise RuntimeError("Missing shared checkpoint volume at /root/.cache")
-    CHECKPOINT_ROOT.mkdir(parents=True, exist_ok=True)
     prefix = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}-{INSTALL_MODE}-"
 
     def record_space(stage):
@@ -558,10 +559,24 @@ def main():
         "infer_preview": "",
     }
     try:
-        rc = prepare(steps, meta, cann)
-        preview = ""
-        if rc == 0:
-            rc, preview = verify(steps, meta, cann)
+        # Legacy conversions are inputs only. Keep new conversions and checkpoints
+        # in separate per-run directories on the default NFS (too large for /tmp).
+        key = f"Qwen3-8B_torch_dist_a3_{os.environ['SLIME_ASCEND_COMMIT']}_{cards}npu"
+        legacy = Path("/root/.cache/torch-dist") / key
+        reuse = (legacy.resolve().is_relative_to(Path("/root/.cache/torch-dist"))
+                 and (legacy / "latest_checkpointed_iteration.txt").is_file()
+                 and (legacy / "release/.metadata").is_file()
+                 and len(list((legacy / "release").glob("*.distcp"))) >= cards)
+        if not any(line.split()[4] == "/root/.cache" for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+            raise RuntimeError("Missing cluster cache volume at /root/.cache")
+        CHECKPOINT_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=CHECKPOINT_ROOT, prefix="convert-") as tmp:
+            os.environ["SLIME_CONVERTED"] = str(legacy if reuse else Path(tmp) / key)
+            os.environ["SLIME_REUSE_CONVERTED"] = "1" if reuse else "0"
+            rc = prepare(steps, meta, cann)
+            preview = ""
+            if rc == 0:
+                rc, preview = verify(steps, meta, cann)
         result["infer_preview"] = preview
         if rc == 0:
             result["overall_status"] = "PASS"

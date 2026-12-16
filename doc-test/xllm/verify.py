@@ -38,6 +38,12 @@ def run_step(result, name, log_name, command, timeout):
 
 
 def prepare_model():
+    from cluster_cache import lookup
+
+    cached = lookup(MODEL_ID)
+    if cached:
+        (LOG_DIR / "model_path.txt").write_text(str(cached) + "\n", encoding="utf-8")
+        return
     os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
     try:
         from huggingface_hub import snapshot_download

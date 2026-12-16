@@ -1,29 +1,20 @@
 #!/usr/bin/env bash
 set -eo pipefail
 mkdir -p "$POD_LOG_DIR"
-# Inspect the runner's pip settings before overriding them for this job only.
-{
-  echo "Inherited PIP_CACHE_DIR=${PIP_CACHE_DIR-<unset>}"
-  echo "Original pip cache:"
-  python3 -m pip cache dir || true
-  # Keep index URLs and credentials out of the log.
-  python3 -m pip config debug 2>/dev/null |
-    awk '/, exists: True/ {file=$0} /^[[:space:]]+[[:alnum:]_-]+\.(no-)?cache-dir:/ {print file; print}' || true
-  if [[ -d /tmp/pip-cache ]]; then
-    df -hT /tmp/pip-cache
-  else
-    echo "/tmp/pip-cache does not exist; showing parent filesystem"
-    df -hT /tmp
-  fi
-  df -hT /root/.cache
-} | tee "$POD_LOG_DIR/pip-cache.log"
-
-export PIP_CACHE_DIR=/root/.cache/pip
-mkdir -p "$PIP_CACHE_DIR"
-effective_cache=$(python3 -m pip cache dir) || effective_cache="<unavailable>"
-echo "Effective pip cache: $effective_cache" | tee -a "$POD_LOG_DIR/pip-cache.log"
-if [[ "$effective_cache" != "$PIP_CACHE_DIR" ]]; then
-  echo "::warning::pip did not report the expected cache directory $PIP_CACHE_DIR"
+# Read preinstalled assets via cluster_cache. All SDK writes stay in this job.
+export PYTHONPATH="$GITHUB_WORKSPACE/doc-test:${PYTHONPATH:-}"
+DOC_TEST_TMP=$(mktemp -d /tmp/doc-test.XXXXXXXX)
+export DOC_TEST_TMP
+trap 'rm -rf -- "$DOC_TEST_TMP"' EXIT
+export XDG_CACHE_HOME="$DOC_TEST_TMP"
+export HF_HOME="$DOC_TEST_TMP/huggingface"
+export HF_HUB_CACHE="$HF_HOME/hub" HUGGINGFACE_HUB_CACHE="$HF_HOME/hub"
+export HF_DATASETS_CACHE="$HF_HOME/datasets" HF_METRICS_CACHE="$HF_HOME/metrics"
+export TRANSFORMERS_CACHE="$HF_HOME/hub" MODELSCOPE_CACHE="$DOC_TEST_TMP/modelscope"
+export TORCH_HOME="$DOC_TEST_TMP/torch" UV_CACHE_DIR="$DOC_TEST_TMP/uv"
+# Keep the runner's local pip cache, but never redirect pip to the public NFS.
+if [[ "${PIP_CACHE_DIR:-}" != /tmp/* ]]; then
+  export PIP_CACHE_DIR="$DOC_TEST_TMP/pip"
 fi
 export PATH="/usr/local/sbin:$PATH"
 export NO_PROXY="localhost,127.0.0.1,${NO_PROXY:-}"

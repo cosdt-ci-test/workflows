@@ -80,10 +80,14 @@ def probe_npu():
     print(f"NPU devices visible to PyTorch: {visible}, expected: {expected}")
     if not torch.npu.is_available() or visible != expected:
         raise SystemExit("NPU availability or device count does not match the Pod allocation.")
+    hbm = []
     for index in range(visible):
         device = f"npu:{index}"
         if (torch.ones(1, device=device) + 1).item() != 2:
             raise SystemExit(f"NPU tensor check failed on {device}")
+        hbm.append(torch.npu.mem_get_info(index)[1] // 1024**2)
+    print(f"NPU HBM (MiB): {hbm}")
+    (LOG_DIR / "hbm.json").write_text(json.dumps(hbm))
 
 
 def prepare_model():
@@ -141,6 +145,7 @@ def prepare(steps, meta):
     if rc:
         return rc
     meta["verified_npu_count"] = meta["allocated_npu_count"]
+    meta["hbm_mib"] = json.loads((LOG_DIR / "hbm.json").read_text())
 
     model_log = LOG_DIR / "model_prepare.log"
     rc = run_step(
@@ -176,6 +181,10 @@ def read_training_log(log_path):
 
 def verify(steps, meta):
     # Split eight A2 devices evenly between rollout and actor.
+    # Run 49614943434: 32 GiB 910B4 ran out of HBM during HCCL broadcast.
+    small = min(meta["hbm_mib"]) <= 32 * 1024
+    batch_size = 8 if small else 32
+    meta.update(train_batch_size=batch_size, swap_optimizer_override=small)
     train_steps = TRAIN_STEPS
     meta["max_steps"] = train_steps
     command = [
@@ -183,11 +192,13 @@ def verify(steps, meta):
         sys.executable, "-u", "examples/vlm/geometry3k_grpo.py",
         "--config", "examples/vlm_npu/qwen2_5_vl_3b_geometry3k_grpo.yaml",
         "cluster.n_gpus_per_node=8", "rollout.backend=vllm:d4p1t1",
-        "actor.backend=megatron:d2p1t2", "train_dataset.batch_size=32",
+        "actor.backend=megatron:d2p1t2", f"train_dataset.batch_size={batch_size}",
         f"actor.path={meta['model_snapshot']}",
         "++train_dataset.setup_timeout=300",
         f"++total_train_steps={train_steps}",
     ]
+    if small:
+        command.append("++actor.mindspeed.swap_optimizer=true")
     print(f"Training command: {command[6:]}", flush=True)
     started = time.monotonic()
     deadline = started + TRAIN_TIMEOUT

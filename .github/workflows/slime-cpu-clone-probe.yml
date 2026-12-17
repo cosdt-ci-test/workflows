@@ -1,0 +1,85 @@
+name: Slime CPU clone probe (temporary)
+
+on:
+  # Register on the feature branch. Push never starts a runner.
+  push:
+    branches: [feat/doc-test]
+    paths: [.github/workflows/slime-cpu-clone-probe.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/doc-test'
+    name: CPU clone (${{ matrix.mode }})
+    runs-on: linux-aarch64-a3-800i-8
+    timeout-minutes: 150
+    concurrency: slime-cpu-clone-probe-${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      # Avoid the two memory-heavy probes competing on the same host.
+      max-parallel: 1
+      matrix:
+        include:
+          - mode: pip
+            image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+          - mode: docker
+            image: swr.cn-north-4.myhuaweicloud.com/lltiaor/slime-ascend:9.1.0-a3-py3.12-ac8036e43df8
+    container:
+      image: ${{ matrix.image }}
+      options: >-
+        --shm-size=16g --ulimit memlock=-1 --ulimit stack=67108864
+        --volume=/usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+        --volume=/usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro
+        --volume=/usr/local/dcmi:/usr/local/dcmi:ro
+        --volume=/etc/ascend_install.info:/etc/ascend_install.info:ro
+    env:
+      INSTALL_MODE: ${{ matrix.mode }}
+      PROBE_LOGS: /tmp/slime-cpu-clone-logs
+      PIP_INDEX_URL: https://mirrors.huaweicloud.com/repository/pypi/simple
+      PIP_DEFAULT_TIMEOUT: '90'
+      PIP_RETRIES: '5'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Slime environment and measure CPU copies
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p "$PROBE_LOGS"
+          DOC_TEST_TMP=$(mktemp -d /tmp/slime-cpu-clone.XXXXXXXX)
+          export DOC_TEST_TMP
+          trap 'rm -rf -- "$DOC_TEST_TMP"' EXIT
+          export XDG_CACHE_HOME="$DOC_TEST_TMP" PIP_CACHE_DIR="$DOC_TEST_TMP/pip"
+          export HF_HOME="$DOC_TEST_TMP/hf" MODELSCOPE_CACHE="$DOC_TEST_TMP/modelscope"
+          export UV_CACHE_DIR="$DOC_TEST_TMP/uv" TORCH_HOME="$DOC_TEST_TMP/torch"
+          export TRITON_CACHE_DIR="$DOC_TEST_TMP/triton" SGLANG_CACHE_DIR="$DOC_TEST_TMP/sglang"
+          if [[ "$INSTALL_MODE" == pip ]]; then
+            SLIME_ASCEND_COMMIT=$(git ls-remote https://gitcode.com/Ascend/slime-ascend.git refs/heads/main | cut -f1)
+          else
+            SLIME_ASCEND_COMMIT=$(git -C /workspace/slime-ascend rev-parse HEAD)
+          fi
+          [[ "$SLIME_ASCEND_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          export SLIME_ASCEND_COMMIT
+          # Use only the existing installer and environment activation. Do not run verify.py's main.
+          python3 -B - <<'PY'
+          import os, runpy, subprocess
+          from pathlib import Path
+          verify = Path("doc-test/slime/verify.py").resolve()
+          env = runpy.run_path(str(verify))
+          if os.environ["INSTALL_MODE"] == "pip":
+              subprocess.run(["bash", "-c", env["A3_INSTALL"], "install", str(verify)], check=True, timeout=3600)
+          activate = env["CANN"].replace("__REPO__", env["REPO"])
+          probe = Path("scripts/slime_cpu_clone_probe.py").resolve()
+          os.execlp("bash", "bash", "-c", activate, "cann", "python3", "-u", "-B", str(probe))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slime-cpu-clone-${{ matrix.mode }}-${{ github.run_attempt }}
+          path: /tmp/slime-cpu-clone-logs/
+          retention-days: 14
+          if-no-files-found: warn

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -eo pipefail
 mkdir -p "$POD_LOG_DIR"
-# Read preinstalled assets via cluster_cache. All SDK writes stay in this job.
-export PYTHONPATH="$GITHUB_WORKSPACE/doc-test:${PYTHONPATH:-}"
+# Expose cluster_cache without making project directories like tensorflow importable.
+export PYTHONPATH="$GITHUB_WORKSPACE/doc-test/common${PYTHONPATH:+:$PYTHONPATH}"
 DOC_TEST_TMP=$(mktemp -d /tmp/doc-test.XXXXXXXX)
 export DOC_TEST_TMP
 trap 'rm -rf -- "$DOC_TEST_TMP"' EXIT
@@ -40,6 +40,10 @@ checkout_source() {
 }
 
 case "$PROJECT" in
+  ktransformers)
+    export SGLANG_CACHE_DIR="$DOC_TEST_TMP/sglang"
+    export TRITON_CACHE_DIR="$DOC_TEST_TMP/triton"
+    ;;
   twinkle)
     checkout_source /tmp/twinkle-test/twinkle main https://github.com/modelscope/twinkle.git
     ;;

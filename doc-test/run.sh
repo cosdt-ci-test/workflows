@@ -12,6 +12,10 @@ export HF_HUB_CACHE="$HF_HOME/hub" HUGGINGFACE_HUB_CACHE="$HF_HOME/hub"
 export HF_DATASETS_CACHE="$HF_HOME/datasets" HF_METRICS_CACHE="$HF_HOME/metrics"
 export TRANSFORMERS_CACHE="$HF_HOME/hub" MODELSCOPE_CACHE="$DOC_TEST_TMP/modelscope"
 export TORCH_HOME="$DOC_TEST_TMP/torch" UV_CACHE_DIR="$DOC_TEST_TMP/uv"
+if [[ "$PROJECT" == ktransformers || "$PROJECT" == slime ]]; then
+  export SGLANG_CACHE_DIR="$DOC_TEST_TMP/sglang"
+  export TRITON_CACHE_DIR="$DOC_TEST_TMP/triton"
+fi
 # Keep the runner's local pip cache, but never redirect pip to the public NFS.
 if [[ "${PIP_CACHE_DIR:-}" != /tmp/* ]]; then
   export PIP_CACHE_DIR="$DOC_TEST_TMP/pip"
@@ -40,10 +44,6 @@ checkout_source() {
 }
 
 case "$PROJECT" in
-  ktransformers)
-    export SGLANG_CACHE_DIR="$DOC_TEST_TMP/sglang"
-    export TRITON_CACHE_DIR="$DOC_TEST_TMP/triton"
-    ;;
   twinkle)
     checkout_source /tmp/twinkle-test/twinkle main https://github.com/modelscope/twinkle.git
     ;;

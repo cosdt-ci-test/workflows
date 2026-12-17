@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 MODULE = Path("/workspace/Megatron-LM/megatron/core/dist_checkpointing/strategies/async_utils.py")
+# MegatronAdaptor registers this function over FileSystemWriterAsync.preload_tensors.
+ADAPTOR = Path("/workspace/MegatronAdaptor/megatron_adaptor/patches/megatron/megatron_basic.py")
 
 # Insert inside execute_sync so Ray workers write independently of Ray log deduplication.
 PROBE = """
@@ -52,59 +54,77 @@ def _phase(stage):
     else:
         _event(stage, "exit", seconds=_time.monotonic()-start)
 
+_preload = getattr(self.preload_fn, "func", self.preload_fn)
 _event("execute_sync", "enter", backend=str(torch.distributed.get_backend()),
+       preload_module=getattr(_preload, "__module__", None),
        world_size=torch.distributed.get_world_size(),
        settings={k: _os.getenv(k) for k in ("ASCEND_RT_VISIBLE_DEVICES", "HCCL_CONNECT_TIMEOUT",
-                 "HCCL_EXEC_TIMEOUT", "HCCL_SOCKET_IFNAME", "HCCL_NPU_SOCKET_PORT_RANGE")})
+                 "HCCL_EXEC_TIMEOUT", "HCCL_SOCKET_IFNAME", "HCCL_NPU_SOCKET_PORT_RANGE",
+                 "SGLANG_CACHE_DIR", "TRITON_CACHE_DIR")})
 """
 
 
 def instrument_preload(source, trace_dir):
-    """Time existing CPU transfer calls and the existing sync without adding barriers."""
-    copy = 'tensor_list.append((item, tensor.to("cpu", non_blocking=non_blocking)))'
+    """Time the adaptor's synchronous device copies, CPU clones and original sync."""
+    copies = {"d2h": 'tensor.to("cpu", non_blocking=False)', "clone": "tensor.clone()"}
     sync = "torch.cuda.synchronize()"
     start = source.index("def preload_tensors(")
-    end = source.index("        return result", start)
+    end = source.index("\n    return result", start)
     body = source[start:end]
-    if body.count(copy) != 1 or body.count(sync) != 1:
-        raise ValueError("Unexpected Megatron preload_tensors implementation")
+    if any(body.count(expr) != 1 for expr in (*copies.values(), sync, "    result = []")):
+        raise ValueError("Unexpected MegatronAdaptor preload_tensors implementation")
     setup = """
-        import json
-        import os
-        import time
-        rank = torch.distributed.get_rank()
-        stats = dict(rank=rank, pid=os.getpid(), tensors=0, nbytes=0, copy_s=0., max_copy_s=0.)
+    import json
+    import os
+    import time
+    rank = torch.distributed.get_rank()
+    stats = dict(rank=rank, pid=os.getpid(), tensors=0, nbytes=0, copy_s=0., max_copy_s=0.,
+                 d2h_s=0., d2h_bytes=0, clone_s=0., clone_bytes=0, sync_s=None)
 
-        def report(stage):
-            try:
-                with open(_trace_path / f"transfer-{rank}.jsonl", "a") as log:
-                    print(json.dumps(dict(stats, stage=stage, monotonic=time.monotonic(),
-                                          cpu_s=time.process_time())), file=log)
-            except OSError:
-                pass
+    def report(stage, **fields):
+        try:
+            with open(_trace_dir + f"/transfer-{rank}.jsonl", "a") as log:
+                print(json.dumps(dict(stats, stage=stage, monotonic=time.monotonic(),
+                                      cpu_s=time.process_time(), **fields)), file=log)
+        except OSError as error:
+            print(f"Cannot write checkpoint transfer trace: {error}", flush=True)
 
-        report("start")
+    # Sample progress in case a peer times out before preload returns.
+    last_report = 0.
+
+    def timed_copy(kind, tensor, copy):
+        nonlocal last_report
+        size = tensor.numel() * tensor.element_size()
+        now = time.monotonic()
+        if not stats[kind + "_bytes"] or now - last_report >= 10:
+            report("copy_enter", kind=kind, size=size)
+            last_report = now
+        tick = time.monotonic()
+        output = copy()
+        elapsed = time.monotonic() - tick
+        stats["tensors"] += 1
+        stats["nbytes"] += size
+        stats["copy_s"] += elapsed
+        stats["max_copy_s"] = max(stats["max_copy_s"], elapsed)
+        stats[kind + "_s"] += elapsed
+        stats[kind + "_bytes"] += size
+        if elapsed >= 2:
+            report("slow_copy", kind=kind, seconds=elapsed, size=size)
+        return output
+
+    report("start", module=__name__)
 """
-    setup = "        from pathlib import Path\n        _trace_path = Path(" + repr(str(trace_dir)) + ")\n" + setup
-    pos = body.index("        result = []")
-    body = body[:pos] + setup + body[pos:]
-    body = body.replace(copy, "tick = time.monotonic()\n                " + copy + """
-                elapsed = time.monotonic() - tick
-                stats["tensors"] += 1
-                stats["nbytes"] += tensor.numel() * tensor.element_size()
-                stats["copy_s"] += elapsed
-                stats["max_copy_s"] = max(stats["max_copy_s"], elapsed)
-                if elapsed >= 2:
-                    report("slow_copy")
-""")
+    pos = body.index("    result = []")
+    body = body[:pos] + f"    _trace_dir = {str(trace_dir)!r}\n" + setup + body[pos:]
+    for kind, expr in copies.items():
+        body = body.replace(expr, f'timed_copy("{kind}", tensor, lambda: {expr})')
     body = body.replace(sync, '''report("sync_enter")
-            tick = time.monotonic()
-            torch.cuda.synchronize()
-            stats["sync_s"] = time.monotonic() - tick
-        report("done")
-''')
+        tick = time.monotonic()
+        torch.cuda.synchronize()
+        stats["sync_s"] = time.monotonic() - tick
+    report("done")''')
     patched = source[:start] + body + source[end:]
-    compile(patched, "filesystem_async.py", "exec")
+    compile(patched, str(ADAPTOR), "exec")
     return patched
 
 
@@ -145,16 +165,21 @@ def trace_save(log_dir, directory, meta):
     trace_dir.mkdir(exist_ok=True)
     source = MODULE.read_text()
     patched = instrument(source, trace_dir)
-    writer = MODULE.with_name("filesystem_async.py")
-    original = writer.read_text()
-    timed = instrument_preload(original, trace_dir)
     try:
-        writer.write_text(timed)
+        original = ADAPTOR.read_text()
+        timed = instrument_preload(original, trace_dir)
+    except (OSError, ValueError, SyntaxError) as error:
+        print(f"::warning::Checkpoint transfer trace unavailable: {error}", flush=True)
+        timed = None
+    try:
+        if timed is not None:
+            ADAPTOR.write_text(timed)
         MODULE.write_text(patched)
         yield
     finally:
-        writer.write_text(original)
         MODULE.write_text(source)
+        if timed is not None:
+            ADAPTOR.write_text(original)
         files = {}
         for path in directory.rglob("*"):
             try:
@@ -173,6 +198,8 @@ def trace_save(log_dir, directory, meta):
                     continue
                 rank = ranks.setdefault(str(row["rank"]), {})
                 rank["last"] = row["stage"] + "." + row["event"]
+                if "preload_module" in row:
+                    rank["preload_module"] = row["preload_module"]
                 if "seconds" in row:
                     rank[row["stage"] + "_seconds"] = round(row["seconds"], 3)
                 if rank["last"] == "barrier.enter":
@@ -194,3 +221,10 @@ def trace_save(log_dir, directory, meta):
         missing = set(map(str, range(meta["allocated_npu_count"]))) - ranks.keys()
         if missing:
             print("::warning::No execute_sync trace for ranks", sorted(missing))
+        incomplete = [
+            key for key, rank in ranks.items()
+            if ("preload_seconds" in rank or rank["last"] == "preload.enter")
+            and rank.get("transfer", {}).get("stage") != "done"
+        ]
+        if incomplete:
+            print("::warning::Incomplete checkpoint transfer trace for ranks", incomplete)

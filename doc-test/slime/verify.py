@@ -171,7 +171,10 @@ import os
 import sys
 
 runtime_env = json.loads(sys.argv[1])
-runtime_env["env_vars"]["PYTHONPATH"] = os.environ["PYTHONPATH"]
+for name in ("PYTHONPATH", "SGLANG_CACHE_DIR", "TRITON_CACHE_DIR"):
+    runtime_env["env_vars"][name] = os.environ[name]
+    if name.endswith("_CACHE_DIR"):
+        print(f"Ray job {name}={os.environ[name]}", file=sys.stderr)
 if os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
     runtime_env["env_vars"]["ASCEND_RT_VISIBLE_DEVICES"] = os.environ["ASCEND_RT_VISIBLE_DEVICES"]
 print(json.dumps(runtime_env))

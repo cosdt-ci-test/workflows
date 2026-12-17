@@ -131,14 +131,10 @@ set -euo pipefail
 cd __REPO__
 source scripts/models/qwen3-8B.sh
 export PYTHONPATH="/workspace/Megatron-LM:/workspace/Megatron-Bridge/src${PYTHONPATH:+:$PYTHONPATH}"
-if [ "$SLIME_REUSE_CONVERTED" = 1 ]; then
-  echo "reusing converted checkpoint at __TORCH_DIST__"
-else
-  torchrun --nproc-per-node __CARDS__ tools/convert_hf_to_torch_dist.py \
-    "${MODEL_ARGS[@]}" \
-    --hf-checkpoint __MODEL_DIR__ \
-    --save __TORCH_DIST__
-fi
+torchrun --nproc-per-node __CARDS__ tools/convert_hf_to_torch_dist.py \
+  "${MODEL_ARGS[@]}" \
+  --hf-checkpoint __MODEL_DIR__ \
+  --save __TORCH_DIST__
 test -s __TORCH_DIST__/latest_checkpointed_iteration.txt
 test -d __TORCH_DIST__/release
 """
@@ -314,11 +310,11 @@ def probe_npu():
             raise SystemExit(f"NPU tensor check failed on {device}")
 
 
-def render(template, cards):
+def render(template, cards, torch_dist):
     return (
         template.replace("__MODEL_ID__", MODEL_ID)
         .replace("__MODEL_DIR__", MODEL_DIR)
-        .replace("__TORCH_DIST__", os.environ["SLIME_CONVERTED"])
+        .replace("__TORCH_DIST__", str(torch_dist))
         .replace("__DATA_DIR__", DATA_DIR)
         .replace("__EVAL_DIR__", EVAL_DIR)
         .replace("__ROLLOUTS__", str(ROLLOUTS))
@@ -445,7 +441,7 @@ def adapt_a3_install():
     (root / "scripts/quick_install.ci-a3.sh").write_text(install, encoding="utf-8")
 
 
-def prepare(steps, meta, cann):
+def prepare(steps, meta, cann, torch_dist):
     if INSTALL_MODE == "pip":
         rc = run_step(
             steps, "运行官方本地安装脚本（A3）", ["bash", "-c", A3_INSTALL, "install", __file__],
@@ -476,16 +472,16 @@ def prepare(steps, meta, cann):
     meta["verified_npu_count"] = meta["allocated_npu_count"]
 
     rc = run_step(
-        steps, "下载模型与数据集",
-        ["bash", "-c", cann, "cann", "bash", "-c", render(DOWNLOAD, meta["allocated_npu_count"])],
-        "download.log", MODEL_TIMEOUT, f"{MODEL_ID} 与 DAPO / AIME 数据集已下载",
+        steps, "准备模型与数据集",
+        ["bash", "-c", cann, "cann", "bash", "-c", render(DOWNLOAD, meta["allocated_npu_count"], torch_dist)],
+        "download.log", MODEL_TIMEOUT, f"{MODEL_ID} 与 DAPO / AIME 数据集已就绪",
     )
     if rc:
         return rc
 
     rc = run_step(
         steps, "转换 Megatron 权重",
-        ["bash", "-c", cann, "cann", "bash", "-c", render(CONVERT, meta["allocated_npu_count"])],
+        ["bash", "-c", cann, "cann", "bash", "-c", render(CONVERT, meta["allocated_npu_count"], torch_dist)],
         "convert.log", CONVERT_TIMEOUT, "Hugging Face 权重已转换为 torch_dist",
     )
     if rc:
@@ -493,7 +489,7 @@ def prepare(steps, meta, cann):
     return 0
 
 
-def verify(steps, meta, cann):
+def verify(steps, meta, cann, torch_dist):
     log_name = "train.log"
     prefix = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}-{INSTALL_MODE}-"
 
@@ -505,7 +501,7 @@ def verify(steps, meta, cann):
     record_space("before")
     with tempfile.TemporaryDirectory(dir=CHECKPOINT_ROOT, prefix=prefix) as directory:
         print(f"Temporary checkpoint directory: {directory}", flush=True)
-        train = render(TRAIN, meta["allocated_npu_count"]).replace("__SAVE_DIR__", directory)
+        train = render(TRAIN, meta["allocated_npu_count"], torch_dist).replace("__SAVE_DIR__", directory)
         diagnostics = nullcontext()
         if INSTALL_MODE == "docker":
             from checkpoint_trace import trace_save
@@ -562,24 +558,16 @@ def main():
         "infer_preview": "",
     }
     try:
-        # Legacy conversions are inputs only. Keep new conversions and checkpoints
-        # in separate per-run directories on the default NFS (too large for /tmp).
-        key = f"Qwen3-8B_torch_dist_a3_{os.environ['SLIME_ASCEND_COMMIT']}_{cards}npu"
-        legacy = Path("/root/.cache/torch-dist") / key
-        reuse = (legacy.resolve().is_relative_to(Path("/root/.cache/torch-dist"))
-                 and (legacy / "latest_checkpointed_iteration.txt").is_file()
-                 and (legacy / "release/.metadata").is_file()
-                 and len(list((legacy / "release").glob("*.distcp"))) >= cards)
+        # Both routes verify conversion on every run. Keep large outputs on the cluster volume.
         if not any(line.split()[4] == "/root/.cache" for line in Path("/proc/self/mountinfo").read_text().splitlines()):
             raise RuntimeError("Missing cluster cache volume at /root/.cache")
         CHECKPOINT_ROOT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=CHECKPOINT_ROOT, prefix="convert-") as tmp:
-            os.environ["SLIME_CONVERTED"] = str(legacy if reuse else Path(tmp) / key)
-            os.environ["SLIME_REUSE_CONVERTED"] = "1" if reuse else "0"
-            rc = prepare(steps, meta, cann)
+            torch_dist = Path(tmp) / "torch_dist"
+            rc = prepare(steps, meta, cann, torch_dist)
             preview = ""
             if rc == 0:
-                rc, preview = verify(steps, meta, cann)
+                rc, preview = verify(steps, meta, cann, torch_dist)
         result["infer_preview"] = preview
         if rc == 0:
             result["overall_status"] = "PASS"

@@ -132,7 +132,7 @@ _event("execute_sync", "enter", backend=str(torch.distributed.get_backend()),
        world_size=torch.distributed.get_world_size(),
        settings={k: _os.getenv(k) for k in ("ASCEND_RT_VISIBLE_DEVICES", "HCCL_CONNECT_TIMEOUT",
                  "HCCL_EXEC_TIMEOUT", "HCCL_SOCKET_IFNAME", "HCCL_NPU_SOCKET_PORT_RANGE",
-                 "SGLANG_CACHE_DIR", "TRITON_CACHE_DIR")})
+                 "SGLANG_CACHE_DIR", "TRITON_CACHE_DIR", "LOCAL_RANK", "CPU_AFFINITY_CONF")})
 """
 
 
@@ -278,6 +278,12 @@ def trace_save(log_dir, directory, meta):
                 rank["last"] = row["stage"] + "." + row["event"]
                 if "preload_module" in row:
                     rank["preload_module"] = row["preload_module"]
+                if "train_affinity" in meta:
+                    if rank["last"] == "execute_sync.enter":
+                        rank["local_rank"] = row["settings"].get("LOCAL_RANK")
+                        rank["affinity_conf"] = row["settings"].get("CPU_AFFINITY_CONF")
+                    if rank["last"] == "preload.enter":
+                        rank["preload_cpus"] = row.get("Cpus_allowed_list")
                 if "seconds" in row:
                     rank[row["stage"] + "_seconds"] = round(row["seconds"], 3)
                 if row["event"] == "enter":
@@ -302,6 +308,10 @@ def trace_save(log_dir, directory, meta):
             if "barrier_at" in rank:
                 rank["barrier_lag_seconds"] = round(rank.pop("barrier_at") - min(arrivals), 3)
         meta["checkpoint_trace"] = ranks
+        if meta.get("train_affinity", {}).get("status") == "requested":
+            from training_affinity import check_binding
+
+            check_binding(meta["train_affinity"], ranks)
         print("Checkpoint timings:", json.dumps(ranks), flush=True)
         missing = set(map(str, range(meta["allocated_npu_count"]))) - ranks.keys()
         if missing:

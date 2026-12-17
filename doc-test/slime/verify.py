@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -182,6 +183,7 @@ ray job submit --address="http://127.0.0.1:8265" \
   --actor-num-gpus-per-node __CARDS__ \
   --rollout-num-gpus __CARDS__ \
   --colocate \
+  __TRAIN_ENV__ \
   ${MODEL_ARGS[@]} \
   --hf-checkpoint __MODEL_DIR__ \
   --ref-load __TORCH_DIST__ \
@@ -503,6 +505,20 @@ def verify(steps, meta, cann, torch_dist):
     with tempfile.TemporaryDirectory(dir=CHECKPOINT_ROOT, prefix=prefix) as directory:
         print(f"Temporary checkpoint directory: {directory}", flush=True)
         train = render(TRAIN, meta["allocated_npu_count"], torch_dist).replace("__SAVE_DIR__", directory)
+        train_env = ""
+        if INSTALL_MODE == "docker":
+            from training_affinity import training_plan
+
+            binding = training_plan(meta["allocated_npu_count"])
+            meta["train_affinity"] = binding
+            if binding["status"] == "requested":
+                # Slime forwards this JSON to Ray training actors before TorchNPU initializes.
+                config = json.dumps({"CPU_AFFINITY_CONF": binding["config"]})
+                train_env = shlex.join(["--train-env-vars", config])
+                print(f"TorchNPU training affinity: {config}", flush=True)
+            else:
+                print(f"::warning::Training CPU binding unavailable: {binding['reason']}", flush=True)
+        train = train.replace("__TRAIN_ENV__", train_env)
         with trace_save(LOG_DIR, Path(directory), meta):
             rc = run_step(
                 steps, "colocate GRPO 训练",

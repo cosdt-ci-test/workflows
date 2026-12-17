@@ -23,6 +23,11 @@ CG = Path("/sys/fs/cgroup")
 V1 = (CG / "memory/memory.usage_in_bytes").is_file()
 NODE_ROOT = Path("/sys/devices/system/node")
 THP_ROOT = Path("/sys/kernel/mm/transparent_hugepage")
+AFFINITY_EXIT = 42
+
+
+class AffinityError(RuntimeError):
+    """Placement could not be verified, so exclude this worker group."""
 
 
 def read(path):
@@ -150,18 +155,45 @@ def case_order(round_id):
 
 
 def worker(rank, node, cpus, method, sizes, gate, folder):
-    # Apply placement before importing torch and first-touching source pages.
-    if cpus:
-        os.sched_setaffinity(0, cpus)
-    import torch
-    torch.set_num_threads(1)
-    if cpus and os.sched_getaffinity(0) != set(cpus):
-        raise RuntimeError(f"Rank {rank} failed to retain CPU affinity for node {node}")
     stream = folder / f"rank-{rank}.jsonl"
 
     def record(event, **values):
         with stream.open("a") as file:
             print(json.dumps(dict(event=event, rank=rank, time=time.time(), **values)), file=file)
+
+    def check_affinity(stage, bind=False):
+        error = None
+        actual = None
+        if bind:
+            try:
+                os.sched_setaffinity(0, cpus)
+            except OSError as exc:
+                error = f"sched_setaffinity: {exc}"
+        try:
+            actual = sorted(os.sched_getaffinity(0))
+        except OSError as exc:
+            error = error or f"sched_getaffinity: {exc}"
+        status = fields("/proc/thread-self/status", ["Mems_allowed_list", "Cpus_allowed_list"])
+        if cpus and not error:
+            missing = sorted(set(cpus) - set(actual))
+            extra = sorted(set(actual) - set(cpus))
+            if missing or (stage != "before_bind" and extra):
+                error = f"missing CPUs {missing}, extra CPUs {extra}"
+        record("affinity", stage=stage, node=node, requested=cpus, actual=actual,
+               status=status, error=error)
+        if error:
+            # The parent reaps peers blocked at the barrier before starting another group.
+            raise SystemExit(AFFINITY_EXIT)
+        return actual
+
+    # Apply placement before importing torch and first-touching source pages.
+    check_affinity("before_bind")
+    if cpus:
+        check_affinity("after_bind", bind=True)
+    import torch
+    check_affinity("after_import")
+    torch.set_num_threads(1)
+    affinity = check_affinity("after_set_num_threads")
 
     def snapshot(op, phase):
         # Hold all workers with their buffers live while rank 0 samples the host.
@@ -172,7 +204,7 @@ def worker(rank, node, cpus, method, sizes, gate, folder):
         gate.wait()
 
     record("setup", pid=os.getpid(), node=node, torch=torch.__version__,
-           threads=torch.get_num_threads(), affinity=sorted(os.sched_getaffinity(0)),
+           threads=torch.get_num_threads(), affinity=affinity,
            status=fields("/proc/self/status", ["Mems_allowed_list", "Cpus_allowed_list"]))
     snapshot("source", "before")
     tick = time.monotonic()
@@ -184,6 +216,8 @@ def worker(rank, node, cpus, method, sizes, gate, folder):
         if op.startswith("warm_"):
             for tensor in dst:
                 tensor.zero_()
+        if cpus:
+            check_affinity(f"before_{op}")
         record("ready", op=op, status=fields("/proc/self/status", ["VmRSS", "RssAnon", "Threads"]))
         snapshot(op, "before")
         before = usage()
@@ -212,6 +246,8 @@ def worker(rank, node, cpus, method, sizes, gate, folder):
                 last = now
         duration = time.monotonic() - started
         delta = {k: v-before[k] for k, v in usage().items()}
+        if cpus:
+            check_affinity(f"after_{op}")
         record("copied", op=op, seconds=duration, gib_s=sum(sizes) / GIB / duration,
                start=started, by_size=by_size, memory=memory(),
                status=fields("/proc/self/status", ["VmRSS", "RssAnon", "Threads"]), **delta)
@@ -262,8 +298,18 @@ def run_case(folder, count, nodes, method, sizes):
                     print(json.dumps(host_sample()), file=file)
                 next_report = now + 30
             time.sleep(0.25)
-        if any(p.exitcode != 0 for p in workers):
-            raise RuntimeError(f"{folder.name} worker exits: {[p.exitcode for p in workers]}")
+        exits = [p.exitcode for p in workers]
+        if AFFINITY_EXIT in exits and all(code in (None, 0, AFFINITY_EXIT) for code in exits):
+            reasons = []
+            for rank, code in enumerate(exits):
+                if code == AFFINITY_EXIT:
+                    last = json.loads((folder / f"rank-{rank}.jsonl").read_text().splitlines()[-1])
+                    if last["event"] != "affinity" or not last["error"]:
+                        raise RuntimeError(f"Unexpected worker exit for rank {rank}")
+                    reasons.append(f"Rank {rank}, node {last['node']}, {last['stage']}: {last['error']}")
+            raise AffinityError("; ".join(reasons))
+        if any(code != 0 for code in exits):
+            raise RuntimeError(f"{folder.name} worker exits: {exits}")
     finally:
         for proc in workers:
             if proc.is_alive():
@@ -329,6 +375,11 @@ def report(result):
               "No memory binding, NPU transfers, HCCL or checkpoint writes are included."]
     if result.get("warning"):
         lines.extend(["", result["warning"]])
+    if result["invalid_groups"]:
+        lines.extend(["", "#### Excluded groups (not included in timing statistics)", ""])
+        for group in result["invalid_groups"]:
+            lines.append(f"- `{group['path']}` ({', '.join(group['operations'])}) — {group['reason']}")
+        lines.append(f"\nValid measurements: {len(result['cases'])}. See rank logs for CPU masks.")
     summary = "\n".join(lines) + "\n"
     (LOGS / "summary.md").write_text(summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -358,7 +409,7 @@ def main():
     result = dict(status="RUNNING", mode=os.getenv("INSTALL_MODE", "local"), smoke=args.smoke,
                   slime_commit=os.getenv("SLIME_ASCEND_COMMIT"), versions=versions, python=sys.version,
                   cpus=sorted(os.sched_getaffinity(0)), nodes=nodes, storage=storage,
-                  requested_rounds=rounds, rounds=[],
+                  requested_rounds=rounds, rounds=[], invalid_groups=[],
                   bytes_per_process=sum(sizes), tensors=len(sizes), memory=memory(), cases=[])
     if len(nodes) < 2:
         result["warning"] = "Fewer than two eligible nodes. Cross-node placement cannot be compared."
@@ -370,19 +421,27 @@ def main():
             result["rounds"].append(dict(round=round_id, **env))
             print(f"Round {round_id}/{rounds} · Pod {env['pod_hash']} · boot {env['boot_hash']}", flush=True)
             for count, method, bound in case_order(round_id):
-                if bound and not nodes:
-                    continue
                 name = f"round-{round_id:02d}/{count}-{'node' if bound else 'default'}-{method}"
                 print(f"Starting {name}", flush=True)
                 result["current_case"] = name
                 (LOGS / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-                rows = run_case(LOGS / name, count, nodes if bound else {}, method, sizes)
+                # The Pod's allowed CPU set can change while the probe runs.
+                current = topology()
+                try:
+                    if bound and not current:
+                        raise AffinityError("No eligible NUMA node in the current CPU and memory masks")
+                    rows = run_case(LOGS / name, count, current if bound else {}, method, sizes)
+                except AffinityError as exc:
+                    result["invalid_groups"].append(dict(path=name, operations=operations(method),
+                                                         reason=str(exc), nodes=current))
+                    print(f"::warning::Excluded {name}: {exc}", flush=True)
+                    continue
                 for row in rows:
                     row["round"] = round_id
                     print(json.dumps({k: v for k, v in row.items() if k != "host"}), flush=True)
                 result["cases"].extend(rows)
         result.pop("current_case")
-        result["status"] = "PASS" if len(nodes) >= 2 else "PARTIAL"
+        result["status"] = "PARTIAL" if result["invalid_groups"] or result.get("warning") else "PASS"
     except Exception as error:
         result.update(status="FAIL", error=str(error))
         raise

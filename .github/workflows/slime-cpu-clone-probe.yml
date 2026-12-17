@@ -1,11 +1,13 @@
 name: Slime CPU clone probe (temporary)
 
 on:
-  # Register on the feature branch. Push never starts a runner.
-  push:
-    branches: [feat/doc-test]
-    paths: [.github/workflows/slime-cpu-clone-probe.yml]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Slime environment
+        type: choice
+        options: [all, pip, docker]
+        default: all
 
 permissions:
   contents: read
@@ -22,13 +24,12 @@ jobs:
       # Avoid the two memory-heavy probes competing on the same host.
       max-parallel: 1
       matrix:
-        include:
-          - mode: pip
-            image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-          - mode: docker
-            image: swr.cn-north-4.myhuaweicloud.com/lltiaor/slime-ascend:9.1.0-a3-py3.12-ac8036e43df8
+        mode: ${{ fromJSON(inputs.mode == 'pip' && '["pip"]' || inputs.mode == 'docker' && '["docker"]' || '["pip","docker"]') }}
     container:
-      image: ${{ matrix.image }}
+      image: >-
+        ${{ matrix.mode == 'pip'
+          && 'swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12'
+          || 'swr.cn-north-4.myhuaweicloud.com/lltiaor/slime-ascend:9.1.0-a3-py3.12-ac8036e43df8' }}
       options: >-
         --shm-size=16g --ulimit memlock=-1 --ulimit stack=67108864
         --volume=/usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
@@ -38,7 +39,9 @@ jobs:
     env:
       INSTALL_MODE: ${{ matrix.mode }}
       PROBE_LOGS: /tmp/slime-cpu-clone-logs
-      PIP_INDEX_URL: https://mirrors.huaweicloud.com/repository/pypi/simple
+      PROBE_CONDA_MIRRORS: >-
+        https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge
+        https://mirrors.ustc.edu.cn/anaconda/cloud/conda-forge
       PIP_DEFAULT_TIMEOUT: '90'
       PIP_RETRIES: '5'
     steps:
@@ -53,11 +56,15 @@ jobs:
           DOC_TEST_TMP=$(mktemp -d /tmp/slime-cpu-clone.XXXXXXXX)
           export DOC_TEST_TMP
           trap 'rm -rf -- "$DOC_TEST_TMP"' EXIT
-          export XDG_CACHE_HOME="$DOC_TEST_TMP" PIP_CACHE_DIR="$DOC_TEST_TMP/pip"
+          export XDG_CACHE_HOME="$DOC_TEST_TMP"
+          if [[ "${PIP_CACHE_DIR:-}" != /tmp/* ]]; then
+            export PIP_CACHE_DIR="$DOC_TEST_TMP/pip"
+          fi
           export HF_HOME="$DOC_TEST_TMP/hf" MODELSCOPE_CACHE="$DOC_TEST_TMP/modelscope"
           export UV_CACHE_DIR="$DOC_TEST_TMP/uv" TORCH_HOME="$DOC_TEST_TMP/torch"
           export TRITON_CACHE_DIR="$DOC_TEST_TMP/triton" SGLANG_CACHE_DIR="$DOC_TEST_TMP/sglang"
           if [[ "$INSTALL_MODE" == pip ]]; then
+            export PROBE_PACKAGES="$GITHUB_WORKSPACE/scripts/slime_probe_packages.sh"
             SLIME_ASCEND_COMMIT=$(git ls-remote https://gitcode.com/Ascend/slime-ascend.git refs/heads/main | cut -f1)
           else
             SLIME_ASCEND_COMMIT=$(git -C /workspace/slime-ascend rev-parse HEAD)
@@ -71,7 +78,17 @@ jobs:
           verify = Path("doc-test/slime/verify.py").resolve()
           env = runpy.run_path(str(verify))
           if os.environ["INSTALL_MODE"] == "pip":
-              subprocess.run(["bash", "-c", env["A3_INSTALL"], "install", str(verify)], check=True, timeout=3600)
+              # Adapt only this invocation. Keep the original PyPI mirror as the fallback.
+              install = env["A3_INSTALL"]
+              for old, new in (
+                  ("export PIP_INDEX_URL=", "export PROBE_PIP_MIRROR="),
+                  ("conda create -y ", 'bash "$PROBE_PACKAGES" conda create -y '),
+                  ("bash scripts/quick_install.ci-a3.sh", 'bash "$PROBE_PACKAGES" quick-install'),
+              ):
+                  if install.count(old) != 1:
+                      raise SystemExit(f"Review the Slime installer at {old}")
+                  install = install.replace(old, new)
+              subprocess.run(["bash", "-c", install, "install", str(verify)], check=True, timeout=3600)
           activate = env["CANN"].replace("__REPO__", env["REPO"])
           probe = Path("scripts/slime_cpu_clone_probe.py").resolve()
           os.execlp("bash", "bash", "-c", activate, "cann", "python3", "-u", "-B", str(probe))

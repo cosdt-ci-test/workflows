@@ -6,8 +6,13 @@ on:
       mode:
         description: Slime environment
         type: choice
-        options: [all, pip, docker]
-        default: all
+        options: [docker, pip, all]
+        default: docker
+      rounds:
+        description: Sequential rounds in the same Pod per environment
+        type: choice
+        options: ['1', '2', '3', '4']
+        default: '4'
 
 permissions:
   contents: read
@@ -17,7 +22,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/doc-test'
     name: CPU clone (${{ matrix.mode }})
     runs-on: linux-aarch64-a3-800i-8
-    timeout-minutes: 150
+    timeout-minutes: 240
     concurrency: slime-cpu-clone-probe-${{ matrix.mode }}
     strategy:
       fail-fast: false
@@ -38,6 +43,8 @@ jobs:
         --volume=/etc/ascend_install.info:/etc/ascend_install.info:ro
     env:
       INSTALL_MODE: ${{ matrix.mode }}
+      # Only the environment is a matrix axis. The same process drives all rounds.
+      PROBE_ROUNDS: ${{ inputs.rounds }}
       PROBE_LOGS: /tmp/slime-cpu-clone-logs
       PROBE_CONDA_MIRRORS: >-
         https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge

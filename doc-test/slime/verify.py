@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run the documented slime-ascend Qwen3-8B NPU example."""
 
-from contextlib import nullcontext
 import json
 import os
 import re
@@ -490,6 +489,8 @@ def prepare(steps, meta, cann, torch_dist):
 
 
 def verify(steps, meta, cann, torch_dist):
+    from checkpoint_trace import trace_save
+
     log_name = "train.log"
     prefix = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}-{INSTALL_MODE}-"
 
@@ -502,12 +503,7 @@ def verify(steps, meta, cann, torch_dist):
     with tempfile.TemporaryDirectory(dir=CHECKPOINT_ROOT, prefix=prefix) as directory:
         print(f"Temporary checkpoint directory: {directory}", flush=True)
         train = render(TRAIN, meta["allocated_npu_count"], torch_dist).replace("__SAVE_DIR__", directory)
-        diagnostics = nullcontext()
-        if INSTALL_MODE == "docker":
-            from checkpoint_trace import trace_save
-
-            diagnostics = trace_save(LOG_DIR, Path(directory), meta)
-        with diagnostics:
+        with trace_save(LOG_DIR, Path(directory), meta):
             rc = run_step(
                 steps, "colocate GRPO 训练",
                 ["bash", "-c", cann, "cann", "bash", "-c", train],

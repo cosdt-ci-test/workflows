@@ -1,12 +1,43 @@
-"""Temporary timing probes for the Slime Docker job's Megatron checkpoint save."""
+"""Per-rank checkpoint diagnostics for Slime pip and Docker jobs."""
 import ast
+import hashlib
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 MODULE = Path("/workspace/Megatron-LM/megatron/core/dist_checkpointing/strategies/async_utils.py")
 # MegatronAdaptor registers this function over FileSystemWriterAsync.preload_tensors.
 ADAPTOR = Path("/workspace/MegatronAdaptor/megatron_adaptor/patches/megatron/megatron_basic.py")
+
+
+def checkpoint_environment(directory):
+    """Match the cache probe's ID without logging storage endpoints or export paths."""
+    info = {}
+    try:
+        mounts = Path("/proc/self/mountinfo").read_text().splitlines()
+        parents = (directory, *directory.parents)
+        nearest = len(parents)
+        for line in mounts:
+            left, right = line.split(" - ", 1)
+            root, target = left.split()[3:5]
+            mount = Path(target.replace(r"\040", " "))
+            if mount not in parents or parents.index(mount) >= nearest:
+                continue
+            nearest = parents.index(mount)
+            fs, source = right.split()[:2]
+            info["fs"] = fs
+            info["mount_id"] = hashlib.sha256(f"{source}:{root}".encode()).hexdigest()[:12]
+    except (OSError, ValueError):
+        pass
+    nodes = {}
+    for path in Path("/sys/devices/system/node").glob("node[0-9]*/cpulist"):
+        try:
+            nodes[path.parent.name] = path.read_text().strip()
+        except OSError:
+            pass
+    info["numa_cpus"] = nodes
+    return info
+
 
 # Insert inside execute_sync so Ray workers write independently of Ray log deduplication.
 PROBE = """
@@ -17,22 +48,63 @@ from pathlib import Path as _Path
 from contextlib import contextmanager as _contextmanager
 _rank = torch.distributed.get_rank()
 
+def _read(path):
+    try:
+        return _Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+def _resources():
+    fields = dict(cpu_seconds=_time.process_time())
+    try:
+        import resource
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        fields.update(minor_faults=usage.ru_minflt, major_faults=usage.ru_majflt)
+    except (ImportError, OSError):
+        pass
+    for line in _read("/proc/thread-self/status").splitlines():
+        key, _, value = line.partition(":")
+        if key in ("Cpus_allowed_list", "Mems_allowed_list", "VmRSS", "RssAnon", "Threads"):
+            fields[key] = value.strip()
+    # /proc/*/stat fields after the command name start at field 3 (state).
+    thread = _read("/proc/thread-self/stat").rpartition(")")[2].split()
+    if len(thread) > 36 and thread[36].isdigit():
+        fields["cpu"] = int(thread[36])  # field 39, last CPU used by this thread
+    for line in _read("/proc/meminfo").splitlines():
+        key, _, value = line.partition(":")
+        if key in ("MemAvailable", "MemFree", "SwapFree", "Dirty", "Writeback"):
+            fields[key] = value.strip()
+    for key, path in {
+        "schedstat": "/proc/thread-self/schedstat",
+        "host_memory_pressure": "/proc/pressure/memory",
+        "memory_current": "/sys/fs/cgroup/memory.current",
+        "memory_limit": "/sys/fs/cgroup/memory.max",
+        "memory_pressure": "/sys/fs/cgroup/memory.pressure",
+        "memory_events": "/sys/fs/cgroup/memory.events",
+        "cpu_stat": "/sys/fs/cgroup/cpu.stat",
+        "memory_v1": "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+        "memory_limit_v1": "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+        "memory_failcnt_v1": "/sys/fs/cgroup/memory/memory.failcnt",
+        "cpu_stat_v1": "/sys/fs/cgroup/cpu/cpu.stat",
+    }.items():
+        value = _read(path)
+        if value:
+            fields[key] = value
+    # cgroup v1 may expose reclaim counters even when memory.pressure is absent.
+    base = "/sys/fs/cgroup/memory/" if "memory_v1" in fields else "/sys/fs/cgroup/"
+    numa = _read(base + "memory.numa_stat")
+    fields["cgroup_numa"] = [line for line in numa.splitlines()
+                             if line.startswith(("anon ", "anon=", "file ", "file="))]
+    counters = _read(base + "memory.stat")
+    fields["cgroup_reclaim"] = [line for line in counters.splitlines()
+                                if line.startswith(("pgscan", "pgsteal", "workingset_refault",
+                                                    "pgmajfault ", "total_pgmajfault "))]
+    return fields
+
 def _event(stage, event, **fields):
     try:
         if stage in ("preload", "write"):
-            fields["cpu_seconds"] = _time.process_time()
-            for key, path in {
-                "schedstat": "/proc/thread-self/schedstat",
-                "memory_current": "/sys/fs/cgroup/memory.current",
-                "memory_pressure": "/sys/fs/cgroup/memory.pressure",
-                "memory_events": "/sys/fs/cgroup/memory.events",
-                "cpu_stat": "/sys/fs/cgroup/cpu.stat",
-                "memory_v1": "/sys/fs/cgroup/memory/memory.usage_in_bytes",
-            }.items():
-                try:
-                    fields[key] = _Path(path).read_text().strip()
-                except OSError:
-                    pass
+            fields.update(_resources())
         row = dict(rank=_rank, pid=_os.getpid(), stage=stage, event=event,
                    timestamp=_time.time(), monotonic=_time.monotonic(), **fields)
         line = _json.dumps(row)
@@ -44,8 +116,8 @@ def _event(stage, event, **fields):
 
 @_contextmanager
 def _phase(stage):
-    start = _time.monotonic()
     _event(stage, "enter")
+    start = _time.monotonic()
     try:
         yield
     except BaseException as error:
@@ -82,6 +154,13 @@ def instrument_preload(source, trace_dir):
                  d2h_s=0., d2h_bytes=0, clone_s=0., clone_bytes=0, sync_s=None)
 
     def report(stage, **fields):
+        try:
+            # Include progress even for ranks killed before preload returns.
+            import resource
+            usage = resource.getrusage(resource.RUSAGE_SELF)
+            fields.update(minor_faults=usage.ru_minflt, major_faults=usage.ru_majflt)
+        except (ImportError, OSError):
+            pass
         try:
             with open(_trace_dir + f"/transfer-{rank}.jsonl", "a") as log:
                 print(json.dumps(dict(stats, stage=stage, monotonic=time.monotonic(),
@@ -163,23 +242,21 @@ def instrument(source, trace_dir):
 def trace_save(log_dir, directory, meta):
     trace_dir = log_dir / "checkpoint-trace"
     trace_dir.mkdir(exist_ok=True)
-    source = MODULE.read_text()
-    patched = instrument(source, trace_dir)
+    meta["checkpoint_environment"] = checkpoint_environment(directory)
+    print("Checkpoint environment:", json.dumps(meta["checkpoint_environment"]), flush=True)
     try:
-        original = ADAPTOR.read_text()
-        timed = instrument_preload(original, trace_dir)
-    except (OSError, ValueError, SyntaxError) as error:
-        print(f"::warning::Checkpoint transfer trace unavailable: {error}", flush=True)
-        timed = None
-    try:
-        if timed is not None:
-            ADAPTOR.write_text(timed)
-        MODULE.write_text(patched)
-        yield
+        with ExitStack() as restore:
+            for module, patch in ((MODULE, instrument), (ADAPTOR, instrument_preload)):
+                try:
+                    original = module.read_text()
+                    patched = patch(original, trace_dir)
+                except (OSError, ValueError, SyntaxError, StopIteration) as error:
+                    print(f"::warning::Checkpoint trace unavailable for {module.name}: {error}", flush=True)
+                    continue
+                restore.callback(module.write_text, original)
+                module.write_text(patched)
+            yield
     finally:
-        MODULE.write_text(source)
-        if timed is not None:
-            ADAPTOR.write_text(original)
         files = {}
         for path in directory.rglob("*"):
             try:
@@ -191,6 +268,7 @@ def trace_save(log_dir, directory, meta):
         (trace_dir / "files.json").write_text(json.dumps(files, indent=2))
         ranks = {}
         for path in sorted(trace_dir.glob("rank-*.jsonl")):
+            starts = {}
             for line in path.read_text().splitlines():
                 try:
                     row = json.loads(line)
@@ -202,6 +280,13 @@ def trace_save(log_dir, directory, meta):
                     rank["preload_module"] = row["preload_module"]
                 if "seconds" in row:
                     rank[row["stage"] + "_seconds"] = round(row["seconds"], 3)
+                if row["event"] == "enter":
+                    starts[row["stage"]] = row
+                elif row["stage"] in starts:
+                    start = starts[row["stage"]]
+                    for key in ("minor_faults", "major_faults", "cpu_seconds"):
+                        if key in row and key in start:
+                            rank[row["stage"] + "_" + key] = round(row[key] - start[key], 3)
                 if rank["last"] == "barrier.enter":
                     rank["barrier_at"] = row["monotonic"]
         for path in trace_dir.glob("transfer-*.jsonl"):

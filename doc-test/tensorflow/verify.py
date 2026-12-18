@@ -13,15 +13,14 @@ WORK = Path("/tmp/tensorflow-test")
 
 INSTALL = r"""
 set -eo pipefail
-export MAMBA_ROOT_PREFIX="$DOC_TEST_TMP/micromamba"
+export UV_PYTHON_INSTALL_DIR="$DOC_TEST_TMP/python"
 export PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple
 export PIP_DEFAULT_TIMEOUT=90 PIP_RETRIES=5
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    bzip2 curl libgomp1 build-essential pkg-config libhdf5-dev
-curl -fsSL --retry 3 --max-time 300 https://micro.mamba.pm/api/micromamba/linux-aarch64/latest |
-    tar -xj bin/micromamba
-bin/micromamba create -y -p "$PWD/env" --override-channels -c conda-forge python=3.9 'python_abi=3.9=*_cp39' pip
+    libgomp1 build-essential pkg-config libhdf5-dev
+python3 -m pip install uv
+uv venv --python 3.9 --seed --default-index "$PIP_INDEX_URL" "$PWD/env"
 export PATH="$PWD/env/bin:$PATH"
 python3 --version
 python3 -m pip cache dir

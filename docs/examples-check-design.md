@@ -1,12 +1,12 @@
 # examples-check 与清单编写
 
-项目看护工作流只执行清单中登记的 `supported` 条目。`examples-check` 定期比对上游文件和本仓库的 `projects/<project>/examples_manifest.yaml`，报告遗漏和未匹配的路径。
+## 背景
 
-第 2 至 4 节的 YAML 片段按顺序组成一份清单，涵盖单卡训练、双卡分布式训练和评估三个用例。
+`examples-check` 定期核对上游仓库中的示例与本地看护清单，及时发现上游新增、移动或重命名的示例，避免因清单未同步更新而遗漏看护用例。
 
 ## 1. 上游示例覆盖检查机制
 
-[`examples-check.yml`](../.github/workflows/examples-check.yml) 每天运行一次，也支持手动触发。工作流调用 [`examples_check.py`](../scripts/examples_check.py)，从 `.github/workflows/` 中找出调用 [`examples-template.yml`](../.github/workflows/examples-template.yml) 的项目工作流，按 `with.project` 定位清单。整个过程无需 NPU。
+[`examples-check.yml`](../.github/workflows/examples-check.yml) 每天运行一次，也支持手动触发。检查脚本 [`examples_check.py`](../scripts/examples_check.py) 从 `.github/workflows/` 中找出调用 [`examples-template.yml`](../.github/workflows/examples-template.yml) 的项目工作流，根据 `with.project` 定位清单 `projects/<project>/examples_manifest.yaml`。整个过程无需 NPU。
 
 示例的存放位置决定扫描仓库和版本。
 
@@ -31,6 +31,8 @@ flowchart TD
 上游新增的文件符合扫描规则且未被清单覆盖时，扫描器将其路径写入 `missing_paths`。根据上游使用说明和脚本用途对文件进行分类。扫描结果不会自动加入运行矩阵。
 
 ## 2. 扫描范围配置
+
+第 2 至 4 节的 YAML 片段可按顺序合并为一份清单，涵盖单卡训练、双卡分布式训练和评估三个用例。
 
 扫描范围应覆盖所有独立的示例入口。例如，`examples/train.py` 用于单卡训练，`examples/run_distributed.sh` 通过分布式启动器调用同一个训练程序。两种运行方式对应独立用例，扫描后缀应同时包含 `.py` 和 `.sh`。
 

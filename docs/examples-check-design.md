@@ -1,440 +1,142 @@
-# examples-check 设计文档（example 清单对账）
+# examples-check 与清单编写
 
-## 1. 设计目的
+上游新增示例后，已有的看护任务仍可能全部通过，因为运行工作流只执行清单中登记的 `supported` 条目。`examples-check` 定期将上游文件与本仓库的 `projects/<project>/examples_manifest.yaml` 比对，帮助维护者发现尚未登记的入口。
 
-### 1.1 现状与空缺
+下面以单卡训练、双卡分布式训练和评估为例。第 2 至 4 节的 YAML 片段可以依次合并成一份清单。
 
-examples 看护的现役实现是共享引擎 `examples-template.yml` + `scripts/check_supported_entries.py`（30 个 thin workflow 经 `workflow_call` 调用）。为了把「清单合法性」和「新 example 发现」解耦，引擎**有意不扫描目标树**（`scripts/check_supported_entries.py:11-14` 的 docstring：*"Deliberately does NOT scan the target tree or compute new/stale diffs: discovering unclassified new upstream examples is a separate workflow's concern"*）。
+## 1. 如何发现遗漏的示例
 
-也就是说，「上游新增了 example、清单还没登记」这件事，对**全部 31 个**带 `examples_manifest.yaml` 的项目**没有任何 CI 机制在看护**。diffusers 清单里甚至预先写好了对本文档所处位置的期待（`projects/diffusers/examples_manifest.yaml:10`：*"扫描工具的 exclude 支持随发现 workflow 的 PR 落地"*）。
+[`examples-check.yml`](../.github/workflows/examples-check.yml) 每天运行一次，也支持手动触发。它调用 [`examples_check.py`](../scripts/examples_check.py)，从 `.github/workflows/` 中找出调用 [`examples-template.yml`](../.github/workflows/examples-template.yml) 的项目工作流，按 `with.project` 定位清单。整个过程无需 NPU。
 
-### 1.2 设计目标
+扫描哪个仓库、使用哪个版本，取决于示例存放的位置。
 
-新增一个独立的定时 workflow：**每天一次，把每个项目的「上游 example 集合」与「清单 supported + unsupported 记录集合」对账**。
+- **示例与源码同仓**时，扫描 `upstream_repo` 的最新 release。查询返回 404 时，扫描工作流配置的 `default_branch`，默认为 `main`。
+- **示例单独成仓**时，在工作流中配置 `examples_repo`，扫描器会读取该仓库的默认分支。
 
-按用户需求形式化：
-
-1. 直接扫**所有** example 项目（以 `projects/<name>/examples_manifest.yaml` 的存在为准），扫描规则直接读清单自己的 `scan` 段，不在新 workflow 里复制规则。
-2. 上游比清单**多出**的（清单缺登）→ 逐条标出，该项目结果为 **error**；完全覆盖 → **success**。
-3. 某个仓库获取失败 → **重试一次**，仍失败 → 该项目结果为 **error**（detail 记 fetch-failed），不影响其他项目。
-4. 清单里的路径格式存在多种历史变体：**有限程度地支持**；无法廉价支持的，通过一次性调整存量数据（规范化）来支持。
-
-### 1.3 设计定性
-
-- 新增一个独立 workflow（`.github/workflows/examples-check.yml`）+ 一个引擎脚本（`scripts/examples_check.py`）。
-- `examples_check.py` 自带完整的扫描重放实现，语义规格以本文档 §2.6 为唯一定义（含 `scan.exclude` 消费、`root: ''` 语义）；不依赖、不 import 任何外部共享扫描模块。
-- 不修改 examples 引擎（`examples-template.yml`、`check_supported_entries.py`）的任何行为。
-
-### 1.4 设计基线
-
-- `main`，commit `c50a11d9`（2026-10-08；初版基线为 `77a22c2`/2026-09-30，其间 legacy 流水线迁移全部完成）。
-- 带清单项目 31 个：30 个有 thin workflow 在跑（本检查范围），ktransformers 看护未上线（不在范围）。
-- 本文档中的「实测」数据来自 2026-09-30 用 GitHub Trees API 对 20 个代表性项目做的原型对账（见 §5.3）；其后清单仅零星改动（diffusers setup 脚本、areal cron），结论仍具代表性。
-
-### 1.5 非目标
-
-- 不校验 supported 条目的字段完整性（profile/runner/image/timeout）——那是 `check_supported_entries.py` 的职责。
-- 不运行任何 example，不占 NPU runner。
-- 不做 Issue 同步 / 事件去重（无状态纯审计）；那是 upstream-doc-monitor 的模式，本检查首轮不需要。
-- 不做 release 变化的监听/事件触发（无状态纯审计）：ref 解析时只**查询**最新 release 作为对账基准（无 release 回落默认分支，见 §2.3），不追踪其变化历史。
-
-## 2. 设计逻辑
-
-### 2.1 概念空间
-
-| 概念 | 定义 |
-| --- | --- |
-| **对账单位** | 按清单 `scan` 段 `include_extensions` 扫描到的文件单位（加上可选 `scan.paths`），集合扣除 `scan.exclude` 覆盖的文件。 |
-| **上游集（scanned set）** | 按清单 scan 规则在**对账 ref**（最新 release；无 release 或分离模式回落扫描仓默认分支，与引擎源码拉取规则一致，见 §2.3）扫出的对账单位集合（经去重并在集合层面扣除 `scan.exclude`），路径相对**扫描仓根**。 |
-| **记录集（recorded set）** | 清单折算出的去重「已登记上游路径」：`supported` 条目的 `path`（剔除 `source: project`）∪ `unsupported` 段的字符串条目。 |
-| **扫描仓（scan repo）** | 清单路径所相对的仓库：分离模式（deepspeed 式 examples_repo）下是 examples 仓，否则是 upstream_repo。 |
-| **路径骨架（path skeleton）** | 把 Trees API 返回的 blob 路径在本地物化成「空文件 + 目录」的骨架树，供扫描重放（§2.3）在其上执行。 |
-| **目录简写（directory shorthand）** | 记录条目或 `scan.exclude` 条目是目录（或带尾斜杠）时，视为覆盖其下全部扫描单位。 |
-| **覆盖（covered）** | 路径 p 被某条路径规则覆盖：p 等于某条目，或以某条目为目录前缀（`p == norm or p.startswith(norm + '/')`）。 |
-| **状态** | 每项目一个：`success` / `failed` / `error`（§2.5）。 |
-
-### 2.2 总体数据流
+扫描器根据 `scan` 规则筛选上游文件，与 `supported` 中的上游路径和 `unsupported` 中的路径比对。`source: project` 表示本仓库提供的用例，不参与上游路径比对。
 
 ```mermaid
-flowchart LR
-    subgraph 本仓["workflows 仓（checkout main）"]
-        WFS[".github/workflows/*-examples.yml（thin workflow）<br/>with: project / upstream_repo /<br/>examples_repo / default_branch"]
-        MAN["projects/&lt;name&gt;/examples_manifest.yaml<br/>（scan 规则 + supported + unsupported）"]
-    end
-    subgraph 采集层["采集（每项目，顺序执行）"]
-        API["GitHub REST<br/>GET /releases/latest → tag<br/>（404 → 默认分支）<br/>GET /git/trees/{ref}?recursive=1"]
-        FALL["截断兜底：<br/>git clone --depth 1 --filter=blob:none"]
-    end
-    E["scripts/examples_check.py"]
-    SKEL["路径骨架（临时目录物化空文件树）"]
-    SCAN["examples_check 扫描重放<br/>（files + include_extensions ∪ scan.paths − exclude）"]
-    CMP["对账：scanned × 记录集<br/>（supported ∪ unsupported，去重）<br/>missing / unmatched"]
-    OUT["result.json（artifact）<br/>+ Step Summary 表<br/>+ ::error / ::warning annotations"]
-
-    WFS --> E
-    MAN --> E
-    E -->|"2 次尝试（重试一次）"| API
-    API -->|"truncated=true"| FALL
-    API --> SKEL
-    FALL --> SKEL
-    SKEL --> SCAN
-    SCAN --> CMP
-    MAN --> CMP
-    CMP --> OUT
+flowchart TD
+    tree["上游文件列表"] --> filter["在 root 下按 include_extensions 递归筛选"]
+    filter --> union["合并去重"]
+    paths["scan.paths 指定的文件"] --> union
+    union --> scan["排除 scan.exclude 中的文件和目录"]
+    scan --> compare["比对路径覆盖关系"]
+    supported["supported 中的上游路径"] --> compare
+    unsupported["unsupported 中的路径"] --> compare
+    compare --> missing["扫描到但未登记的文件 missing_paths"]
+    compare --> unmatched["已登记但未匹配的路径 unmatched_paths"]
 ```
 
-### 2.3 核心问题一：不 clone 上游重放扫描规则（采集与规则实现）
+例如，上游新增了一个符合扫描规则的训练脚本，清单里却没有对应记录，检查结果就会列出这个路径。维护者需要阅读上游说明和脚本，判断它是否代表独立用例，再决定如何登记。**扫描到的文件不会自动加入运行任务。**
 
-对账的公信力取决于「重放的规则」与清单 scan 段声明的语义一致。本仓没有也不需要共享扫描代码：规则的单一来源是**本文档 §2.6 的语义规格**，examples_check 按规格实现并用单测固化（§5.2）。
+## 2. 配置扫描范围
 
-**选择：Trees API 采集 + 路径骨架 + 规格内重放。**
+假设上游提供了两个训练入口。`examples/train.py` 可以直接启动单卡训练，`examples/run_distributed.sh` 则使用分布式启动器调用同一个训练程序。要分别验证这两种用法，扫描范围就需要同时包含 `.py` 和 `.sh` 文件。
 
-- 采集（对账 ref 解析 + 树获取，与引擎源码拉取规则一致）：非分离模式先 `GET /repos/{repo}/releases/latest` 解析最新 release tag 作为对账 ref；无 release（404）回落默认分支——分支名从 thin workflow 的 `with.default_branch` 读（缺省 `main`，llama.cpp / whisper.cpp 声明 `master`），与引擎同源，不调 `/repos` 接口。分离模式（deepspeed）例外：examples 仓无 release，**总是其自身的默认分支**——从 repo 元数据解析（`GET /repos/{repo}` 的 `default_branch`，DeepSpeedExamples 是 `master`），不信任 `with.default_branch` 输入（那是给被监测主仓的回落值）；与引擎 examples checkout 不带 ref 的行为一致（`examples-template.yml:297-300`）。最后 `GET /repos/{repo}/git/trees/{ref}?recursive=1` 取全量 blob 路径；`target_ref` 记实际 ref（tag 或分支名），`ref_source` 记解析路径（`release` / `default-branch`）。每扫描仓 2 个调用，30 个受检项目约 60 个/天。扫描重放只消费路径形状（`is_file` / 后缀 / marker 存在性 / 深度），不读内容，所以把 blob 路径物化成空文件树后在骨架上执行，**实现即规格**。
-- 实测（2026-09-30，匿名调用）：范围内最大树 onnxruntime 12,506 entries / 4.0 MB，`truncated=false`；transformers 2.5 MB、opencv 2.7 MB。GitHub 截断阈值是 100k entries / 7 MB，当前 31 仓全部远离阈值。仍保留兜底：`truncated=true` 时改用 `git clone --depth 1 --filter=blob:none`（只取树不取 blob）再物化；兜底也失败才判 error（fetch-failed）。
-- 重试语义：**采集 = 上述调用对的完整尝试**。第一次失败（网络 / 5xx / 超时 / 404）→ 等待 10 s → 完整重试一次 → 仍失败 → `error`（fetch-failed）。项目间隔离：单项目 error 不中断循环。全部 30 仓顺序执行约 1–2 分钟（含每仓间 0.5 s 礼貌间隔），单 job 足够，不引入 matrix。
-- 凭据：带 `GH_TOKEN`（workflow 里传 `github.token`），匿名 60 req/h 虽然也够（~62 调用/天），但带 token 可避开二级限流；持续 401/403 也归 `error`（凭据问题，detail 注明）。
-
-**为什么不用 matrix + actions/checkout**：31 个全量 clone 每天 ~数 GB 流量且多数仓远大于其 example 树；API 方案每天 ~70 个请求、零 clone，且采集失败的失败域更小（一次 API 调用 vs 一次完整 checkout）。
-
-**为什么以最新 release 为对账 ref（与引擎源码拉取规则一致）**：清单分类的对象就是引擎实际校验、运行的树——supported 登记的前提是在引擎会跑的 ref 上验证过；若对 main 对账，会把引擎根本不会测的 ref 上的新文件判成缺登，此时除盲登 unsupported 外无法处置（supported 要先跑通才能登记）。release tag 还是不可变快照，没有 main 半合并状态的竞态（§5.4）。无 release 的仓与分离模式的 examples 仓自动落到默认分支，与引擎同一条兜底链。代价是发现时机推迟到 release 发布——未发布的新 example 要等进 release 才被对账发现，这是与引擎保持同一棵树的自觉取舍。
-
-### 2.4 核心问题二：对账判定（方向、覆盖规则、例外）
-
-**记录集构造**（伪码）：
-
-```python
-recorded = deduplicated(
-    [entry['path'] for entry in manifest['supported'] if entry.get('source', 'upstream') != 'project']
-    + [u for u in manifest['unsupported'] if isinstance(u, str)]
-)
-# 同时统计清单原始两段去重后的条目数量：supported_count / unsupported_count
-```
-
-**扫描集与覆盖规则**（集合层面扣除 `scan.exclude`，再在 `scanned` 与 `recorded` 间双向对账）：
-
-```python
-scanned = sorted({p for p in (root_files | set(scan.paths)) if not covered(p, scan.exclude)})
-
-def covered(p, entries):
-    for r in entries:
-        r_norm = r.rstrip('/')               # 尾斜杠目录简写归一（opencv 用了 'samples/cpp/snippets/'）
-        if r_norm and (p == r_norm or p.startswith(r_norm + '/')):
-            return True                      # 字面命中或目录前缀覆盖；不做通配符解释（§2.6.1）
-    return False
-```
-
-- **差集方向**：`missing = [p for p in scanned if not covered(p, recorded)]` 是唯一的判红条件（在 `scanned` 中但未出现在 `supported`/`unsupported` 中）；`unmatched = [r for r in recorded if not matches(r, scanned)]`（在 `supported`/`unsupported` 中但未出现在 `scanned` 中，例如非扫描后缀目录、跨目录或上游已删改条目）只进结果与日志，不判红。`scan.exclude` 已在构建 `scanned` 时于集合层面扣除，不参与 `unmatched` 统计。
-- **目录简写的取舍**：记录条目 `examples/config` 会覆盖上游后续在该目录下新增的文件（roll 正是此意图：共享片段目录整体不登记）。代价是「目录下新文件不再被缺登检查发现」，这是清单作者用目录简写时显式选择的责任边界，可接受。
-- **scan root 消失**（上游删/改名了 scan.root）：扫描重放报错 → 该项目 `error`，detail 注明 `scan-root-missing`。上游可达但结构巨变，需要人看，判红合理。
-- **无 `scan` 段或无扫描目标（如 `flash-linear-attention`）→ 视作上游没有可支持 example（`units = []`，`status = success`）**：当 `scan` 段缺失或既无 `root` 也无非空 `paths` 时，不再报错，直接视作上游无可扫描示例（`scanned = 0`、跳过上游采集），继续对账清单的 `recorded_count`、`supported_count`、`unsupported_count`（若有上游路径登记则进入 `unmatched_paths`），结果判 `success`。仍声明已退役的 `scan.unit: directories/mixed`（如 `llama.cpp`）或声明了 `root` 却缺 `include_extensions` 则判 `error`（直接写明具体原因，不加 `config:` 前缀），且全部 `error` 状态不统计数量（各计数字段保持为 `0`）。
-- **只声明 `scan.paths`（如 `ray`）**：`ray` 上游 example 分散在各子目录，清单通过 `scan.paths` 点名 2 个上游 NPU 测试文件；会正常采集上游树、校验 `scan.paths` 存在性、并去重计入 `scanned`（同时保留 14 条 `source: project` 自建用例在 `supported_count` 中）。
-- **fla 类「纯 project 条目」项目**：无 `scan` 段时视作上游无可支持 example（`scanned=0, supported=1, status=success`）；若未来上游出现需要看护的脚本，补声明 `scan` 段即可。
-
-### 2.5 核心问题三：结果状态模型（三态：完成 / 未完成）
-
-每个项目的对账结果按「对账是否完成」收敛为三态：**完成了且有 `missing` 为 `failed`，完成且其余情况（`missing = ∅`，含 `unmatched > 0` 或无 `scan` 段视作上游无用例）一律为 `success`，未完成或配置错误（含已退役 `scan.unit`）统一收敛为 `error`**。`error` 不再拆分次级状态，细分原因（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）记入 `detail` 字段保留可观测性。
-
-```mermaid
-stateDiagram-v2
-    [*] --> Loading : 每项目
-    Loading --> Error : 清单/thin workflow 不可用或已退役 scan.unit（config）
-    Loading --> Comparing : 无 scan 目标（视作上游无用例，units = ∅）
-    Loading --> Fetching
-    Fetching --> Error : 2 次尝试均失败（fetch-failed）
-    Fetching --> Skeleton : 成功（或截断后 clone 兜底成功）
-    Skeleton --> Scanning
-    Scanning --> Error : root 或显式 paths 消失
-    Scanning --> Comparing : 扫描完成
-    Comparing --> Failed : missing ≠ ∅
-    Comparing --> Success : missing = ∅
-```
-
-| 状态 | 含义 | job | 注解 |
-| --- | --- | --- | --- |
-| `success` | 对账完成，无 `missing`（含 `unmatched > 0` 及无 `scan` 视作上游无用例） | 绿 | — |
-| `failed` | 对账完成，存在 `missing`（`missing ≠ ∅`）——仅当有 `missing` 时才判 `failed`；`detail` 写 `missing N examples` | **红** | `::error`，列出 missing（截断到前 20 条） |
-| `error` | 对账未完成：`config`（含已退役 `unit`）/ `fetch-failed` / `scan-root-missing` / `scan-path-missing`，细分原因进 `detail` | **红** | `::error` + detail |
-
-**job 结论 = 引擎退出码**：任一 `failed` 或 `error` → exit 1（workflow 红）；全部 `success` → exit 0。全局致命错误（一个可解析的 thin workflow 都没有、CLI 用法错）→ exit 2。
-
-> 取舍说明：`error` 与原 `skipped` 统一收敛为 `error`，`failed` 仅由 `missing ≠ ∅` 触发、其余已完成对账一律为 `success`，消费方（看板/告警）只需理解三个词（`success` / `failed` / `error`）。
-
-### 2.6 路径格式的有限支持与规范化
-
-实测盘点 31 个清单后，路径格式变体及处理如下。「**要求调整**」列是为支撑检查需要做的一次性存量数据修正：
-
-| # | 变体 | 实例 | 处理 | 要求调整 |
-| --- | --- | --- | --- | --- |
-| 1 | 路径相对扫描仓根 | 全部 31 项目 | 直接支持（扫描重放返回仓根相对路径） | 无 |
-| 2 | unsupported 为纯字符串 | 全部 31 项目 | 直接支持；出现 dict 条目 → `error`（config） | 无 |
-| 3 | 目录简写条目（无尾斜杠） | deepspeed `applications/DeepSpeed-Chat/dschat`、roll `examples/config` | 前缀覆盖规则 | 无 |
-| 4 | 目录简写条目（尾斜杠） | opencv `samples/cpp/snippets/` | `rstrip('/')` 后走前缀规则 | 无 |
-| 5 | 通配符条目 | opencv `**/__pycache__` | 不支持——按字面处理，永不命中（落 stale 提示，不判红） | **改写为完整路径（目录或文件）或删除** |
-| 6 | `source: project` 条目 | ray 14、opencv 3、fla 1 | 剔除出记录集 | 无 |
-| 7 | 未声明树扫描：scan 段缺失或只有 `scan.paths` | ray（仅配 `scan.paths`）、flash-linear-attention（无 `scan` 段） | 仅配非空 `scan.paths` 正常采集校验；无 `scan` 或空 `scan.paths` 视作上游无用例（`units = []`，`status = success`） | 无 |
-| 8 | `scan.exclude` 声明 | areal、diffusers | **本设计落地消费**（§2.6.2，与 supported/unsupported 同级掩盖，字面路径语义） | **areal 12 条、diffusers 8 条含通配符的 exclude 条目改写为完整路径**（`dir/**` 去后缀即目录；`**/xxx` 逐文件列出或按目录排除）——不改则这些条目全部落 stale，且它们原本想掩盖的 helper/测试文件成为 missing（failed，自然的强制力） |
-| 9 | `root: ''`（仓根）与多目录 `root` | deepspeed、torch.vision | **显式空串 / `.` = 仓根**；`scan.root` 同时兼容单路径字符串与非空路径列表（如 `[gallery, references]`），内部归一化去重后合并扫描 | 无 |
-| 10 | 分离模式 examples_repo | deepspeed | 从 deepspeed-examples.yml 的 `with.examples_repo` 读（运行 yaml 里已声明） | 无 |
-| 11 | 登记表指向与实际看护树不一致 | torch.vision（projects.yaml 写 `Ascend/vision`，实际看护 `pytorch/vision`）、onnxruntime（projects.yaml 写 `microsoft/onnxruntime`，实际看护 `microsoft/onnxruntime-inference-examples`，且该仓无 release 走默认分支） | **本检查不读 projects.yaml**，repo / 回落分支一律来自实际运行的 thin workflow（按构造正确，漂移不可能） | 无（对检查而言）；登记表数据错误作为独立待办另行修正，供人读与其他消费者 |
-| 12 | `max_depth` 声明于 files 单位下（引擎不消费） | aibrix、bitsandbytes | 按 bootstrap 内联实现的历史口径重放（不消费） | 另行规范化（删声明或让 files 单位消费），不在本设计范围，见 §5.4 |
-
-#### 2.6.1 路径条目语义（exclude 与记录集条目共用）
-
-只认**字面路径，明确不支持 `*` / `**` / `?` 通配符**。每条路径要么是文件、要么是目录：
-
-- 文件路径：精确匹配该对账单位。
-- 目录路径：递归覆盖其下全部扫描单位（前缀匹配 `dir + '/'`）；尾斜杠归一（`a/b/` ≡ `a/b`）。
-- **三个名单的路径规则完全一致，不做任何路径内容校验**：含通配符 / 绝对路径 / `..` / 笔误的条目，效果都一样——按字面匹配不到任何单位 → 落 stale，成为清理线索。类型层面仍校验：exclude / unsupported 必须是字符串列表，出现非字符串条目 → error（config）。
-
-> 原型阶段曾实现 gitignore 式 glob（`**` 跨目录等），两个原因放弃：其一，`**` 的正则翻译存在分隔符陷阱（`**` 段自带 `/` 后再 join 会要求双斜杠），语义边角多、实现与测试成本高；其二，实测存量 exclude 69 条中 49 条本就是字面路径，通配只占少数。完整路径（目录或文件）表达力足够，且让清单作者显式写清排除对象，可读性更好。
-
-#### 2.6.2 `scan.exclude` 的消费
-
-examples_check 装载 `scan.exclude`（字符串列表），在构建 `scanned` 时按字面路径与目录前缀语义从扫描文件集合中**集合扣除**（`scanned = (root_files ∪ scan.paths) − exclude`），而非简单的数量相减；因此 `scanned_count` 反映扣除排除项后实际待覆盖的上游文件数，且 `scan.exclude` 条目不会进入 `unmatched_paths`。
-
-#### 2.6.3 `scan.root`（单路径或多路径）与 `scan.paths`
-
-`scan.root` 支持填单个目录字符串，或非空目录路径列表（例如 `[gallery, references]`；`''` 或 `'.'` 表示仓库根目录，尾部 `/` 与重复项自动归一化去重）。列表中任一目录在上游不存在时，结果为 `error`，`detail` 以 `scan-root-missing` 开头。
-
-`scan.paths` 用于指定相对上游仓库根目录的显式文件路径，可与 `scan.root` 配合使用，也可在未声明 `scan.root` 时单独使用（例如 `ray`）。脚本会对 `scan.paths` 去重、校验路径在上游是否存在（不存在或指向目录时结果为 `error`，`detail` 以 `scan-path-missing` 开头），再与 `scan.root` 扫描结果合并去重并集合扣除 `scan.exclude` 后计入 `scanned`，随后与 `supported`、`unsupported` 对账。当 `scan` 段缺失或既无 `root` 也无非空 `paths` 时，视作上游没有可支持 example（`scanned = 0`，跳过抓取，直接完成对账并判 `success`）。
-
-### 2.7 与既有模块的关系
-
-| 模块 | 职责 | 与本设计的关系 |
-| --- | --- | --- |
-| `check_supported_entries.py`（引擎 manifest-check） | 校验 supported 字段完整性、派发矩阵 | 互不重叠：本检查只看覆盖，不看字段 |
-| thin workflow（`*-examples.yml`，30 个） | 引擎的运行时触发器与 `with:` 输入声明 | 本检查的单一事实来源：扫描仓、回落分支全部从这里读，不读 projects.yaml |
-| upstream-doc-monitor | 上游文档变化 → Issue | 模式参考（错误归属哲学）；本检查无状态、无 Issue |
-
-## 3. 核心数据结构
-
-### 3.1 聚合结果 `result.json`
-
-```json
-{
-  "schema_version": 1,
-  "trigger": "schedule",
-  "run_at": "2026-09-30T01:20:03Z",
-  "workflows_ref": "c50a11d9…",
-  "summary": { "success": 8, "failed": 10, "error": 2 },
-  "projects": [
-    {
-       "project": "torchtune",
-      "status": "failed",
-      "scan_repo": "meta-pytorch/torchtune",
-      "target_ref": "v0.6.1",
-      "ref_source": "release",
-      "tree_sha": "bd2a0fc7…",
-      "scanned_count": 23,
-      "recorded_count": 21,
-      "supported_count": 8,
-      "unsupported_count": 13,
-      "missing_paths": [
-        "recipes/dev/async_grpo_full_finetune_distributed.py",
-        "recipes/qat_single_device.py"
-      ],
-      "unmatched_paths": [],
-      "detail": "missing 2 examples"
-    },
-    {
-      "project": "ray",
-      "status": "success",
-      "scan_repo": "ray-project/ray",
-      "target_ref": "ray-2.52.0",
-      "ref_source": "release",
-      "tree_sha": "…",
-      "scanned_count": 2,
-      "recorded_count": 2,
-      "supported_count": 16,
-      "unsupported_count": 0,
-      "missing_paths": [],
-      "unmatched_paths": [],
-      "detail": ""
-    }
-  ]
-}
-```
-
-| 字段 | 说明 |
-| --- | --- |
-| `status` | 枚举 `success / failed / error`（§2.5 表） |
-| `scan_repo` / `target_ref` / `ref_source` / `tree_sha` | 实际扫描的仓库、对账 ref（release tag 或分支名）、ref 解析路径（`release` / `default-branch`）、树 SHA（可追溯性）；未采集时对账 ref 三项为空 |
-| `scanned_count` / `recorded_count` / `supported_count` / `unsupported_count` | 去重后的扫描文件数（已集合扣除 `exclude`）、清单去重上游路径数、清单 `supported` 去重条目数、清单 `unsupported` 去重条目数；`error` 状态下均固定为 `0` |
-| `missing_paths` | 在 `scanned` 中但未出现在 `supported`/`unsupported` 中的路径（判红依据，全量列出） |
-| `unmatched_paths` | 在 `supported`（上游条目）/`unsupported` 中但未在 `scanned` 中匹配到文件的条目（提示，不判红） |
-| `detail` | `failed`（`missing N examples`）或 `error`（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）的具体原因；`success` 为空 |
-
-`result.json` 随 workflow artifact 上传留存，当前以人工查看 CI Summary 表格与注解对账为主，不再单独维护 JSON Schema 校验文件。
-
-### 3.2 thin workflow 读模型（单一事实来源 = 实际运行的 yaml）
-
-projects.yaml 只是手工维护的登记表，已实测漂移两处（torch.vision、onnxruntime，§2.6 第 11 行）。本检查**不读注册表**，数据源是实际要运行的 thin workflow——引擎运行时用的就是这些 `with:` 输入，按构造不可能与实际不符：
+同一目录中还有评估脚本 `evaluate.py`、辅助模块 `utils.py` 和只能在指定 GPU 上运行的启动器 `run_gpu_only.sh`。将后两者列入 `scan.exclude`，保留训练和评估入口。
 
 ```yaml
-# .github/workflows/deepspeed-examples.yml（节选）
-jobs:
-  deepspeed-examples:
-    uses: ./.github/workflows/examples-template.yml
-    with:
-      project: deepspeed
-      upstream_repo: deepspeedai/DeepSpeed
-      examples_repo: deepspeedai/DeepSpeedExamples   # 分离模式的扫描仓（仅 deepspeed）
-      default_branch: master                          # 无 release 回落分支（缺省 main）
+version: v1.0.0
+
+scan:
+  root: examples
+  include_extensions: ['.py', '.sh']
+  exclude:
+    # 启动器只能在指定的 GPU 硬件上运行。
+    - examples/run_gpu_only.sh
+    # 供训练脚本引用的辅助模块。
+    - examples/utils.py
 ```
 
-读取规则（PyYAML 解析，无需任何 API）：
+示例中的 `version` 记录整理清单时的上游版本，不会锁定扫描或运行版本。以下路径均相对于**存放示例的仓库根目录**填写。
 
-- **数据源** = `.github/workflows/*.yml` 中存在 job `uses: ./.github/workflows/examples-template.yml` 的文件（现 30 个），提取 `with` 的 `project` / `upstream_repo` / `examples_repo`（可选）/ `default_branch`（可选，缺省 `main`；llama.cpp、whisper.cpp 声明 `master`）。
-- **项目集** = 所有调用 `examples-template.yml` 的 thin workflow（直接以实际运行的工作流为准，不再反查未接入清单或统计 `not_in_scope`）。
-- **扫描仓** = `examples_repo` 存在 ? `examples_repo` : `upstream_repo`。
-- `with.upstream_repo` 缺失 → `error`（config）（模板 input 为 required，实际必在，防手写坏文件）。
+| 字段 | 填写方式 |
+| --- | --- |
+| `scan.root` | 一个目录或目录列表，如 `[examples, tutorials]`。用 `''` 表示仓库根目录。 |
+| `scan.include_extensions` | 配置 `root` 时必填。根据上游的实际入口列全文件后缀，匹配时区分大小写。 |
+| `scan.paths` | 补充未被上述规则覆盖的具体文件，如 `[scripts/run_demo.sh]`。仅填写 `paths` 时，检查范围限于列出的文件。 |
+| `scan.exclude` | 排除辅助模块、非独立入口或受硬性限制无法执行的示例。可填写文件或目录，不支持通配符。 |
 
-### 3.3 状态判定表
+扫描器将目录扫描结果与 `scan.paths` 中的文件合并去重，再排除 `scan.exclude` 覆盖的路径。
 
-| 判定顺序 | 条件 | 状态 |
-| --- | --- | --- |
-| 1 | 清单 YAML 不可解析 / unsupported 或 exclude 含非字符串 / `unsupported`、`scan.exclude`、`scan.paths` 内重复或跨 `supported`（上游条目）、`unsupported`、`scan.exclude`、`scan.paths` 重复（仅 `supported` 内部允许同路径多条出现） / thin workflow 缺 upstream_repo / 使用已退役 `directories`/`mixed` 或配置非法 | `error`（config） |
-| 2 | 采集 2 次尝试均失败 | `error`（fetch-failed） |
-| 3 | scan root 在扫描仓不存在，或同时声明的 `scan.paths` 指向缺失文件或目录 | `error`（scan-root-missing / scan-path-missing） |
-| 4 | `missing ≠ ∅` | `failed` |
-| 5 | 其余（完成对账且 `missing = ∅`，含 `unmatched > 0`） | `success` |
+优先按文件登记独立入口。扫描器允许用目录覆盖其下的所有文件。如果把整个目录登记或排除，上游在该目录下新增的示例就可能不会被报告为遗漏。
 
-## 4. 接口定义
+## 3. 登记需要运行的示例
 
-### 4.1 引擎 CLI
+扫描范围内的每个示例都需要在 `supported` 或 `unsupported` 中登记。新接入的示例先放入 `supported`，在 `projects/<project>/scripts/` 下补齐 `setup_example.sh` 和 `run_example.sh` 的对应逻辑，再根据实测结果调整分类。
 
-```text
-python3 scripts/examples_check.py \
-  --workflows-dir .github/workflows \
-  --projects-root projects \
-  --output result.json
-
-环境变量：GH_TOKEN（可选但强烈建议；持续 401/403 判 error）
-退出码：0 = 全部 success；1 = 存在 failed 或 error；2 = 全局致命（无任何可解析的 thin workflow、用法错误）
-副产物：$GITHUB_STEP_SUMMARY 追加 Markdown 结果表；stdout 打 ::error 注解
-```
-
-引擎内部函数保持可导入（`load_registry` / `build_recorded_set` / `covered` / `reconcile` / `fetch_tree`），`fetch_tree` 以参数注入便于测试替身。
-
-### 4.2 Workflow 骨架
+下面将单卡和双卡训练分别登记，双卡训练还增加了 A3 验证。建议在每个 `path` 上方用一句话说明用途。接入时按实际环境选择 runner 标签和镜像。
 
 ```yaml
-name: examples-check
-on:
-  schedule:
-    - cron: '20 1 * * *'        # 每日一次；09:20 北京时间，错开整点 cron 高峰
-  workflow_dispatch:
+supported:
+  # 单卡训练。
+  - path: examples/train.py
+    profile: train_single
+    runner: linux-aarch64-a2-1
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    timeout_minutes: 60
 
-permissions:
-  contents: read
-
-jobs:
-  check:
-    runs-on: ubuntu-latest       # 纯 API 审计，无 NPU
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m pip install -q pyyaml
-      - run: python3 scripts/examples_check.py
-            --workflows-dir .github/workflows
-            --projects-root projects
-            --output result.json
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: examples-check-${{ github.run_id }}
-          if-no-files-found: error
-          path: result.json
+  # 双卡分布式训练。
+  - path: examples/run_distributed.sh
+    profile: train_distributed
+    runner: linux-aarch64-a2-2
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-2
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    timeout_minutes: 180
 ```
 
-Step Summary 表（引擎渲染）：
+下表列出了 `supported` 条目可用的字段。前五项是运行一个 A2 任务所需的基本配置。
 
-```text
-| project | status | scan_repo@ref | scanned | recorded | supported | unsupported | missing | unmatched | detail |
-| ------- | ------ | ------------- | ------- | -------- | --------- | ----------- | ------- | --------- | ------ |
-| torchtune | failed | meta-pytorch/torchtune@main | 23 | 21 | 8 | 13 | 2 | 0 | missing 2 examples |
-| ray | success | ray-project/ray@ray-2.52.0 | 2 | 2 | 16 | 0 | 0 | 0 |  |
-```
-
-### 4.3 扫描重放实现（examples_check 内部）
-
-examples_check.py 内含 scan 段解释器：统一按 `files` 单位（`root` + `include_extensions` + 可选 `paths`）扫描并集合扣除 `exclude`；仍声明 `directories`/`mixed` 的清单均判 `error`（`config`）。语义规格 = §2.6。引擎不 import 任何共享扫描模块。
-
-### 4.4 接口关系总结
-
-对应用户目标的一句话映射：**要发现「上游 example 比清单多了」，每天定时一次**——workflow `examples-check.yml` 定时唤起 `examples_check.py`；引擎从 thin workflow（实际运行的 yaml）取扫描仓与回落分支、从各清单取 scan 段，经 `fetch_tree`（解析对账 ref：最新 release，无 release / 分离模式回落默认分支，与引擎拉取规则一致；重试一次，败则 error）拿到路径骨架，按 §2.6 规格重放扫描得到上游集，与 `build_recorded_set()` 折算的记录集做覆盖对账；只有 `missing` 非空才判 `failed`，`failed` 或 `error` 任一存在即 exit 1（workflow 红），其余正常完成项（含无 `scan` 视作上游无用例）均为 `success`，配置/采集/路径异常收敛为 `error`，结果落 `result.json` artifact 与 Step Summary，供人分类新 example 后合入清单，次日恢复 success。
-
-## 5. 一致性校验
-
-### 5.1 设计要素综合检查
-
-- **概念一致性**：全文统一「对账单位 / 上游集 / 记录集 / 扫描仓 / 路径骨架 / 目录简写 / 覆盖」；「对账单位」与既有清单注释（roll、trl）同词。`error` 的四类原因（`config` / `fetch-failed` / `scan-root-missing` / `scan-path-missing`）全文同词。
-- **状态完备性**：对账完成 → `failed`（仅 `missing ≠ ∅`）/ `success`（其余情况，含无 `scan` 视作 `units = ∅`）；对账未完成或配置失效 → `error`（四类原因记入 `detail`）。无未分类异常路径。
-- **接口完备性**：§1.2 的 4 条需求分别由 cron（需求 3 的定时）、`fetch_tree` 重试、状态枚举、§2.6 规范化表承接；CLI / workflow / summary 三个交付面互相引用一致。
-- **层次一致性**：不做字段校验（引擎职责）、不跑 example（NPU 职责）、不做 Issue 同步（doc-monitor 职责）；exclude 语义只在 §2.6 定义一处，examples_check 是其唯一 CI 实现（bootstrap 不消费）。
-
-### 5.2 测试计划（`tests/test_examples_check.py`，unittest 风格）
-
-1. 记录集：`source: project` 剔除；unsupported 字符串并入；unsupported 出现 dict → error（config）。
-2. 覆盖规则：字面命中；目录简写（含尾斜杠归一）；前缀不误伤（`foo` 不覆盖 `foo.py`）；通配符条目按字面处理不命中（落 stale）。
-3. 差集方向：missing 判红、stale 不判红；`covered` 双向（stale = 未覆盖任何上游路径的掩盖条目；exclude 条目指错路径同样落 stale）。
-4. 状态映射：fetch 替身连续失败 2 次 → error（fetch-failed）且不影响后续项目；scan 段无 root（整体缺失 / 仅 scan.paths）→ skipped（且不发起采集）；有 root 但 files/mixed 缺 include_extensions → error（config）；scan root 缺失 → error（scan-root-missing）；missing ≠ ∅ → failed；failed/error 任一存在即 exit 1。
-5. exclude（同级掩盖）：字面目录覆盖（含尾斜杠）、精确文件；仅匹配 exclude 条目的单位不算 missing；含 `*` / `?` / 绝对路径 / `..` 的条目不报错，按字面永不命中 → 落 stale；非字符串条目 → error（config）。
-6. root 语义：显式 `root: ''` = 仓根；未写 root → skipped（不做默认回落）。
-7. 端到端：临时目录造骨架树 + 临时清单，跑 `main()` 断言 result.json 与退出码。
-8. thin workflow 解析（数据守门）：每个调用 examples-template.yml 的 workflow 都能提取 `with.project` / `with.upstream_repo`；`with.project` 与 `projects/<project>/examples_manifest.yaml` 一一对应（ktransformers 有清单无 workflow → 不在范围并在 summary 备注）；deepspeed 的 `with.examples_repo` 提取正确。
-
-### 5.3 首轮运行结果（2026-10-08 引擎落地后全量实跑，30/30 项目）
-
-> 真实数据（对账 ref 按 §2.3 release 规则解析）。2026-09-30 的原型按默认分支 HEAD 测得，方向一致；release 基准下 main 领先部分消失——torchtune、xtuner 原型的缺登在 release 上不存在，落 success。
-
-| 结果 | 项目（missing 数） |
-| --- | --- |
-| success（16） | accelerate(43/43)、aibrix(5/5)、bitsandbytes(5/5)、cache-dit(7/8)、liger-kernel(17/17)、llm-compressor(159/159)、mooncake(18/18)、**onnxruntime(77/77，@main——读 thin workflow 自动用对 onnxruntime-inference-examples，登记表漂移不再影响)**、opencv(468/181，@v5.0.0)、peft(112/112)、speculators(13/13)、tensordict(14/14)、torchtune(21/21，@v0.6.1)、transformers(96/96)、whisper.cpp(42/31，files 模式，stale 5 为视野外移植端口)、xtuner(11/11，@v0.2.0) |
-| failed·真实缺登（9） | llama.cpp(+1)、trl(+1)、xllm(+1)、specforge(+2)、slime(+6)、ms-swift(+7)、roll(+34)、diffusers(+47——exclude 通配未迁移的自然强制力：test_* / conftest 无人掩盖)、areal(+66，同前) |
-| failed·结构性欠账（3） | torch.vision(+298，25 条对 323 单位)、torchtitan(+235，包源码树模型)、deepspeed(+86，@master) |
-| skipped（2） | ray（scan.paths）、flash-linear-attention（无 scan 段） |
-
-**首轮大批 error 是特性而非缺陷**：结构性欠账的四个项目（torchtitan 扫包源码树、onnxruntime root=`.` 扫全仓、opencv samples 全量、deepspeed 快照老化）正好暴露了「清单与 scan 规则的匹配度」问题，处置路径二选一：把缺登单位补进 unsupported（逐条注释），或用 `scan.exclude` 收窄「什么算 example」。cron 一开即判红：triage 收敛前 run 会持续红，这本身就是驱动分类的信号。
-
-### 5.4 遗留与风险
-
-- **fetch-failed 的持续可见性**：连续 fetch-failed（error）靠每日 summary/annotation 曝光并判红，无升级机制；若后续需要，可复用 upstream-doc-monitor 的 Issue 模式（独立迭代，不阻塞本设计）。
-- **默认分支竞态（仅限无 release 回落 / 分离模式的扫描仓）**：release tag 是不可变快照，无竞态；回落默认分支的仓（onnxruntime-inference-examples、DeepSpeedExamples）取瞬时 HEAD 树，半合并状态的文件会短暂出现/消失，日频审计下自愈（次日复对），不引入状态。
-- **`max_depth` 声明于 files 单位不生效**（aibrix、bitsandbytes）：本轮按 bootstrap 内联实现的历史口径重放（files 单位不消费 max_depth）保持清单/对账一致，另开规范化 issue 决定「删声明」还是「让 files 单位消费」。
-- **文档同步**：`docs/guarding-examples.md` 要求 3 应补一段指向本文档（新 example 发现职责的归属说明）。
-
-## 6. 变更历史
-
-| 日期 | 变更内容 | 原因 |
+| 字段 | 要求 | 作用 |
 | --- | --- | --- |
-| 2026-09-30 | 初版：覆盖对账 workflow 设计（采集/对账/状态机/路径格式规范化/exclude 落地），含 20 项目原型实测 | 填补 examples 引擎移除 new/stale 发现后的空缺（用户需求：每日对账 supported+unsupported、缺登判红、获取失败重试一次后 miss、路径格式有限支持）
-| 2026-10-08 | 基线更新至 `c50a11d9`：legacy 内联流水线迁移全部完成，`check_examples_manifest.py` 确认为退役代码（无 CI 调用方）；§1.1 现状、§2.7 模块关系、§4.3 消费者名单、§5.4 清理建议同步修订 | 仓库演进导致初版现状描述过期（更新代码后重新分析） |
-| 2026-10-08 | 删除 legacy 三件套（`check_examples_manifest.py` / `templates/project-examples.yml` / `manifest_check_result.schema.json`）并拆分其测试；§1.1、§2.7、§4.3、§5.4 由「退役/建议清理」改为「已删除」 | 执行 §5.4 清理建议（用户确认删除） |
-| 2026-10-08 | `scripts/examples_manifest_scan.py` 内联进 `bootstrap_manifest.py` 并删除（顺带修复 `root: ''` 语义，测试随迁为 `tests/test_bootstrap_manifest.py`）；设计去共享模块化：§2.3/§2.6/§2.7/§4.3/§5.2 改为「examples_check 自带重放实现，规格单一来源 = §2.6」 | 用户决策：检查不依赖共享扫描模块，bootstrap 仅为 onboarding 初始化器 |
-| 2026-10-08 | §2.6.1 改为字面路径语义：明确不支持 `*` / `**` / `?` 通配；exclude 含通配符 → config_error，存量 areal 12 条 / diffusers 8 条需迁移为完整路径；covered() 去通配分支，§4.3 / §5.2 用例同步 | 用户决策：通配实现与测试成本高、存量主体本就是字面路径，清单统一要求写完整路径（目录或文件） |
-| 2026-10-08 | 对账 ref 由「默认分支 HEAD」改为与引擎源码拉取规则一致：最新 release，无 release 回落默认分支（分离模式 examples 仓恒为默认分支）；result.json 增 `ref_source`；比对全部 thin workflow 又发现 onnxruntime 注册表同款漂移（实际看护 onnxruntime-inference-examples），§2.6 表第 11 行、§5.3 相应修正 | 用户决策：对账基准应与 example 源码拉取规则一致 |
-| 2026-10-08 | 状态机由五态收敛为三态：缺登改判 `failed`，config_error / fetch-failed（原 miss）/ scan-root-missing / allowlist（原 skipped）统一为 `error`（细分原因进 detail）；job 判红改为「任一 failed 或 error」；ray 的允许清单模式从良性 skipped 变为持续 error（显式信号：要么定义 scan 规则要么将来加注册表豁免） | 用户决策：skipped 无存在必要，状态模型按「对账完成与否」二分 + failed/error 语义分离 |
-| 2026-10-08 | 恢复 `skipped`，语义收窄为「上游没有用例目录」（scan.paths 允许清单，装载清单时判定、跳过采集，绿）；scan-root-missing 维持 error（声明了树却不存在 = 期待落空）；状态模型 = 完成（success/failed）/ 未完成（error）/ 不适用（skipped） | 用户决策：skipped 专门标记上游无用例目录的情形 |
-| 2026-10-08 | skipped 判定改为声明驱动：只看 scan 段是否声明 `root`（整体缺失或仅 `scan.paths` 均判 skipped，不再按默认 root=examples 猜树）；flash-linear-attention 无 scan 段随之从 success 改判 skipped；声明 root 但 files/mixed 缺 include_extensions → error（config） | 用户决策：skip 就看 root / include_extensions 字段定义，没有定义就 skip |
-| 2026-10-08 | 实测澄清 skipped 的两种情形：fla 上游确实无用例（examples/ 仅 training.md）；ray 上游有约 389 个分散 example 脚本（python/ray/*/examples、cpp/example 等，无单一树可扫），其 skipped 是清单显式选择不覆盖——§2.4/§2.5/§2.6 措辞由「上游没有用例目录」改为「清单未声明树扫描」 | 用户问询驱动的事实核查 |
-| 2026-10-08 | 数据源由 projects.yaml 注册表改为 thin workflow（实际运行的 yaml）：扫描仓 / examples_repo / 无 release 回落分支一律从 `with:` 输入读，按构造正确；登记表增量（deepspeed examples_repo）与两处指向修正（torch.vision / onnxruntime）从检查的前置项降为独立待办；API 调用降为每仓 2 个 | 用户决策：登记表只是登记表、数据会错，应从实际要运行的 yaml 里读 |
-| 2026-10-08 | exclude 由「扫描后的前置剪枝阶段」改为与 supported / unsupported 同级的掩盖名单：covered() 对 `recorded ∪ scan.exclude` 并集判定，管线由两层并为一层；missing/stale 结果不变（stale 仍只统计 supported/unsupported 条目，exclude 条目不参与） | 用户决策：exclude 不先剪，三个名单一个级别 |
-| 2026-10-08 | stale 判定对称化：exclude 条目与 supported / unsupported 一样参与失效统计（`covering` 全集逐条判），exclude 指错路径或上游已删时落 stale 作清理线索；良性形态（非扫描扩展名目录、纯 .md 目录的 exclude）照旧不判红 | 用户决策：exclude 也应放入 stale |
-| 2026-10-08 | exclude 路径规则与 supported/unsupported 完全对齐：去掉「含通配符 → error(config)」的特殊校验，歪条目（通配/绝对路径/`..`/笔误）统一按字面永不命中 → 落 stale；类型校验（非字符串条目）仍为 config error；areal/diffusers 迁移的强制力从 config error 换成 missing（不迁移则原本想排除的文件成为缺登） | 用户决策：exclude 路径规则应和 supported 类似，不要通配符 |
-| 2026-10-08 | whisper.cpp 由 mixed 改为 files 对账（`+.cpp`，6 个顶层共享 helper 进 `scan.exclude`）：单位 42、missing 0、stale 5（Java/Lua/ObjC/Swift 移植无 C++ 源，视野外提示）；§5.2 用例 6 修正为「未写 root → skipped」（实现前发现的设计残留） | 用户决策：whisper.cpp 走文件形式，按设计文档实现 |
-| 2026-10-08 | 落地实现：`scripts/examples_check.py` + `.github/workflows/examples-check.yml` + `schemas/examples_check_result.schema.json` + `tests/test_examples_check.py`（34 用例，全仓 125 测试绿）；全量实跑 30/30（success 16 / failed 11 / skipped 2，数据见 §5.3）；实现期修复两处：curl 认证头插入错位、分离模式默认分支误用 `with.default_branch`（改为 repo 元数据解析） | 用户决策：按设计文档实现 |
-| 2026-10-08 | 移除 `--report-only` / `report_only` 输入（workflow、CLI、测试、§5.3 上线建议同步）：红绿从第一天起就是机器可读信号，不留逃生门 | 用户决策：不需要 report_only |
-| 2026-10-08 | 移除 `--project` 子集输入（workflow、CLI、测试同步）：全量 30 仓顺序执行仅 1–2 分钟，无需子集运行 | 用户决策：不需要，反正很快 |
-| 2026-12-07 | 改进统计口径与输出字段：① `scanned` 在集合层面扣除 `scan.exclude` 覆盖的文件，并将 `scan.paths`（含仅配 `scan.paths` 无 `scan.root` 的项目如 `ray`）去重后纳入 `scanned` 校验与计数；② `scan.root` 升级支持单路径字符串与多路径列表（同步更新 `bootstrap_manifest.py` `--scan-root` 可重复）；③ 新增去重统计字段 `supported_count` / `unsupported_count`（Summary 对应 `supported` / `unsupported` 列），各计数均去重；④ `missing` 保留为 `scanned` 中未出现在 `supported`/`unsupported` 的文件；⑤ `stale_paths` 更名为 `unmatched_paths`（Summary 列 `unmatched`），仅检查 `supported`/`unsupported` 中未匹配 `scanned` 的条目；⑥ `examples-check.yml` 补全失败时 schema 校验并升级 `upload-artifact@v6` | 用户要求：更直观展示清单覆盖情况，避免非过期条目被误称为 stale，并将显式 `scan.paths` 纳入 `scanned`、支持多目录 `scan.root` |
-| 2026-12-08 | 明确重复条目规则并在 Summary 表下方增加字段说明：① 允许同一个 `path` 在 `supported` 中出现多条（如不同参数配置），但禁止 `unsupported` / `scan.exclude` / `scan.paths` 内重复以及 `supported`（上游条目）/ `unsupported` / `scan.exclude`（及 `scan.paths` ∩ `scan.exclude`）跨字段重复，违者判 `error (config)`；② 保持所有字段含义不变，在 Step Summary 表格下方自动附带精简后的 6 个对账字段说明；③ 移除反查全量清单和 `not_in_scope` 统计，只检查实际存在 thin workflow 的项目 | 用户决策：仅允许 `supported` 内重复，以 `missing` 和 `unmatched` 作为核心对账观察字段，只统计实际有 thin workflow 的项目 |
-| 2026-12-08 | 状态机由四态收敛为三态（`success` / `failed` / `error`）：原 `skipped` 场景（无有效 `scan` 目标或使用已退役 `scan.unit`）统一归入 `error`（`config: ...`）并在 `emit_annotations` 打 `::error`；`failed` 明确为仅 `missing ≠ ∅`，其余完成对账均算作 `success`；workflow 仍保持存在 `failed` 或 `error` 时返回 `exit 1` | 用户决策：error 和 skipped 都收敛为 error，仅存在 missing 才判 failed，其余为 success |
-| 2026-12-08 | 为 `failed` 与 `error` 均在 `detail` 中强制给出原因（并在 Schema 增加 `if/then` 校验：`status ∈ {failed, error}` 时 `detail` 非空）：`failed` 仅输出简明计数 `missing N examples`（不列具体路径，完整明细仍在 `missing_paths`） | 用户要求：`failed` 和 `error` 都需要在 `detail` 给出原因，且 `failed` 的 `detail` 只写简洁数量 |
-| 2026-12-08 | 缺失/空 `scan` 或已退役 `scan.unit` 不再于 `load_manifest()` 直接中断清单计数，继续统计并返回 `recorded_count`、`supported_count`、`unsupported_count` 后再置 `status: error`（`config: ...`）并跳过上游抓取 | 用户要求：没有 `scan` 时不中断后续清单字段统计（避免 `flash-linear-attention`、`llama.cpp` 等显示全 0） |
-| 2026-12-08 | 明确无 `scan` 目标的处理：缺少 `scan`（或无 `root` 且 `paths` 为空，如 `flash-linear-attention`）不报错，当作上游没有可支持 example（`units = []`，跳过抓取，`status: success`）；已退役 `scan.unit`（如 `llama.cpp`）仍判 `error`（`config: ...`）并保留清单统计 | 用户决策：没有 `scan` 不用报错，当作上游没有可支持的 example |
-| 2026-12-08 | 精简配置错误 `detail` 提示：移除 `config: ` 前缀（直接输出具体错误文本），并将 `duplicate entry` 统一改为 `duplicate paths` | 用户要求：无需 `config:` 前缀，`duplicate entry` 改为 `duplicate paths` |
-| 2026-12-08 | 统一 `error` 状态清零规则：所有 `error`（含 `config`、`fetch-failed`、`scan-root-missing`、`scan-path-missing`、已退役 `scan.unit`）均不再统计清单与扫描数量，6 个数值列全部为 `0` | 用户要求：`error` 状态不用统计数量，都为 `0` |
-| 2026-12-08 | 删除 `schemas/examples_check_result.schema.json` 并移除 `.github/workflows/examples-check.yml` 中的 `Validate result.json`（`check-jsonschema`）步骤，`result.json` 仍作为 artifact 上传 | 用户决策：当前为人工对账，不需要单独维护结果 Schema |
-| 2026-12-08 | 删除离线初始化脚本 `scripts/bootstrap_manifest.py` 并清理主文档与设计文档中的引用 | 用户决策：不再需要 `bootstrap_manifest.py` |
+| `path` | 必填 | 标识示例并用于路径校验。默认相对于示例仓库根目录。 |
+| `profile` | 必填 | 项目脚本识别的配置名，用来选择环境准备和运行逻辑。 |
+| `runner` | 必填 | 指定执行任务的 A2 机器标签，根据需要的卡数选择。 |
+| `image` | 必填 | 指定 A2 任务的容器镜像。 |
+| `timeout_minutes` | 必填 | 限制单个任务的总时长，包含环境准备和示例运行。 |
+| `a3_runner`、`a3_image` | 可选，成对填写 | 保留 A2 任务，同时增加 A3 验证。 |
+| `source` | 可选 | 默认 `upstream`。设为 `project` 时，路径相对于 `projects/<project>/`，该条目参与运行，但不计入上游路径覆盖。 |
+| `exec`、`launcher`、`overlay_args` | 可选 | 分别传递执行入口、启动方式和参数列表，由项目脚本解释。`overlay_args` 中的每一项都应为非空字符串。 |
+| `npu_devices` | 可选 | 设置 `ASCEND_RT_VISIBLE_DEVICES`，指定任务可见的 NPU 设备。 |
+
+运行前，公共模板调用 [`check_supported_entries.py`](../scripts/check_supported_entries.py) 校验 `supported` 的路径和调度字段，并生成运行矩阵。为已有用例增加 A3 验证时，在原条目中补齐 `a3_runner` 和 `a3_image` 即可，无需重复登记或新建工作流。只填写其中一个字段或填写空值都会导致校验失败。A3 沿用同一条目的 `path`、`profile` 和超时时间等配置，任务名带有 `[a3]` 标记。
+
+A2 和 A3 可以申请不同卡数。项目脚本需要按实际资源设置启动进程数，并检查可见设备是否满足要求。
+
+## 4. 登记实测未通过的示例
+
+对于理论上可以在昇腾上运行、经过适配和实测仍未跑通的示例，在 `unsupported` 中填写路径，并用注释简述原因。
+
+```yaml
+unsupported:
+  # 评估阶段的算子在当前 NPU 环境中报错。
+  - examples/evaluate.py
+```
+
+同一上游路径只归入 `scan.exclude`、`supported`、`unsupported` 中的一类。`supported` 允许同一路径使用不同运行配置，`unsupported` 和 `scan.exclude` 各自不能重复登记路径。
+
+上述分类用于接入时确定看护范围。**已通过的用例发生回归时，保留在 `supported` 中继续跟踪。** 镜像拉取失败、下载限流或机器资源不足时，先排查运行环境，保留原分类。
+
+## 5. 检查清单是否覆盖完整
+
+在 GitHub Actions 的 `examples-check` 运行摘要中查看检查结果。要定位具体路径，可下载 `examples-check-<run_id>` 中的 `result.json`，在 `projects` 数组中查找项目明细。
+
+本地检查时，先确认项目工作流已调用公共模板，且 `with.project` 与 `projects/` 下的目录名一致。安装 PyYAML 后，在本仓库根目录运行以下命令。脚本会联网检查所有已接入项目，可通过环境变量 `GH_TOKEN` 提供 GitHub API 访问令牌。
+
+```bash
+python3 scripts/examples_check.py --output /tmp/examples-check.json
+```
+
+在本例中，排除辅助模块和专用启动器后，两个训练入口由 `supported` 覆盖，评估入口由 `unsupported` 覆盖。为双卡训练增加 A3 任务不会增加登记路径数。
+
+检查依据是路径覆盖关系，扫描文件数和登记路径数可以不同。遇到差异时，先核对 `scan_repo` 和 `target_ref`，再查看对应字段。
+
+| 结果 | 如何处理 |
+| --- | --- |
+| `missing_paths` 非空 | 扫描到的文件尚未被清单覆盖，项目检查失败。逐项确认用途并补充分类。 |
+| `unmatched_paths` 非空 | 已登记的路径未匹配到扫描文件。该项单独出现不会导致失败，需检查文件是否改名、删除或遗漏了扫描后缀。 |
+| `status` 为 `error` | 根据 `detail` 排查清单配置、仓库访问或路径错误。 |
+
+项目状态为 `failed` 或 `error` 时，本轮覆盖检查失败。即使 `missing_paths` 为空，也要对照上游目录确认扫描范围。例如，如果 `include_extensions` 漏掉了 `.sh`，目录扫描就无法发现新增的 Shell 入口。

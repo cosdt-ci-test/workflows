@@ -1,0 +1,32 @@
+name: Runner container probe
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: linux-aarch64-a2-1
+    timeout-minutes: 15
+    env:
+      PROBE_IMAGE: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check Docker CLI
+        run: |
+          if ! command -v docker; then
+            echo "::error::Docker CLI is unavailable in the runner environment"
+            exit 1
+          fi
+
+      - name: Check Docker service access
+        run: docker version
+
+      - name: Pull probe image
+        run: docker pull "$PROBE_IMAGE"
+
+      - name: Create and start a test container
+        run: docker run --rm --pull=never --entrypoint /bin/sh "$PROBE_IMAGE" -c 'echo CONTAINER_STARTED'

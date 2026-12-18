@@ -2,9 +2,9 @@
 name: tensordict-examples
 
 on:
-  # Enable only after the NPU tutorial jobs pass manual acceptance.
-  # schedule:
-  #   - cron: '45 */6 * * *'
+  # Every 3 hours at minute 45 (UTC).
+  schedule:
+    - cron: '45 */3 * * *'
   workflow_dispatch:
     inputs:
       target_ref:

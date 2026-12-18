@@ -2,8 +2,8 @@ version: 1
 scan:
   root: examples
   include_extensions: ['.py', '.sh']
-  # 当前 v2.1.1，扫描共 161 个
-  # 支持用例（4）+ 可看护暂不支持用例（34）+ 不可看护对象（123）
+  # 当前 v2.1.2，扫描共 164 个
+  # 支持用例（4）+ 可看护暂不支持用例（35）+ 不可看护对象（125）
 
 # 看护 release 线（workflow target_ref 留空，由引擎按 latest release
 # 解析）。supported 配方用专用镜像 ghcr.1ms.run/hwvanici/areal_npu:v1.0.5-a2；
@@ -597,6 +597,8 @@ unsupported:
   - examples/r3/gsm8k_rlvr.py
   # 多模态 agent 轨迹仅 SGLang rollout（client.py 校验 vLLM 拒绝；AReaL NPU 栈不支持 SGLang）
   - examples/vlm/geometry3k_agent_grpo.py
+  # SGLang rollout + Megatron（脚本断言；AReaL NPU 栈不支持 SGLang）
+  - examples/vlm/pixel_reasoner.py
   # Daytona 云沙箱评分示例，需 DAYTONA_API_KEY（见 README），CI 无外部服务
   - examples/sandbox_daytona/reward_example.py
 
@@ -698,6 +700,7 @@ unsupported:
   - examples/swe/arena_client.py
   - examples/swe/arena_config.py
   - examples/swe/arena_dataset_snapshot.py
+  - examples/swe/arena_recovery.py
   - examples/swe/arena_reward_breakdown.py
   - examples/swe/arena_reward_mapping.py
   - examples/swe/arena_types.py
@@ -711,6 +714,7 @@ unsupported:
   - examples/swe/qwen38_flash_next/template_defaults.py
   - examples/swe/rl/qwen38_27b/configure_sglang_logging.py
   - examples/swe/rl/qwen38_27b/qwen27_actor_worker.py
+  - examples/vlm/pixel_reasoner_workflow.py
   # 工具 / CLI：数据生成、评估器、profile 剖析工具链（CUDA 专属）、SGLang 补丁与 Arena 提交/校验工具，非入口。
   - examples/countdown/countdown.py
   - examples/math/gsm8k_eval.py

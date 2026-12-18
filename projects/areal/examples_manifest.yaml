@@ -577,7 +577,7 @@ unsupported:
   - examples/terminal_bench/train.py
   # 真实网络搜索，需 SERPER_KEY_ID + JINA_API_KEYS
   - examples/scaffolding/search_scaffolding.py
-  # judge 引擎硬编码 SGLang（NPU 不支持）+ 搜索需 SERPER/JINA key
+  # judge 硬编码 SGLang（AReaL NPU 栈不支持 SGLang）+ 搜索需 SERPER/JINA key
   - examples/search_agent/tongyi_deepresearch/train.py
   # 沙箱必须 AEnvironment 集群（k8s+Helm），CI 无集群；自建路线实测锁死（容器无 
   # CAP_SYS_ADMIN、mount 被拒，起不了 DinD/k8s）。回归：单容器自托管或注入 AENV_SYSTEM_URL
@@ -585,17 +585,17 @@ unsupported:
   # Arena RL：需 Arena 在线 Stream 服务与 slurm/sbatch 集群提交
   - examples/swe/qwen38_flash_next/train_rl.py
   - examples/swe/rl/qwen38_27b/qwen27_train_rl.py
-  # SGLang rollout 硬依赖（脚本断言），NPU 不支持
+  # SGLang rollout 硬依赖（脚本断言；AReaL NPU 栈不支持 SGLang）
   - examples/math/gsm8k_score_centering.py
-  # SGLang rollout + Megatron/AWEX 栈（8 卡），NPU 不支持
+  # SGLang rollout + Megatron/AWEX（8 卡；AReaL NPU 栈不支持 SGLang）
   - examples/cpu_staged_offload/dapo-math_rl_cpu_staged.py
-  # SGLang rollout + Megatron/AWEX 栈（8 卡），NPU 不支持
+  # SGLang rollout + Megatron/AWEX（8 卡；AReaL NPU 栈不支持 SGLang）
   - examples/mopd/gsm8k_qwen3_14b_to_0_6b.py
-  # SGLang rollout + Megatron + R3 router replay（SGLang-only 特性），NPU 不支持
+  # SGLang rollout + Megatron + R3 router replay（AReaL NPU 栈不支持 SGLang）
   - examples/r3/gsm8k_multiturn.py
-  # 同 r3 配置族（sglang rollout + megatron actor + Moonlight，8 卡），NPU 不支持
+  # 同 r3 族（sglang + megatron + Moonlight，8 卡；AReaL NPU 栈不支持 SGLang）
   - examples/r3/gsm8k_rlvr.py
-  # 多模态 agent 轨迹仅支持 SGLang rollout（client.py 运行时校验 vLLM 拒绝），NPU 不支持
+  # 多模态 agent 轨迹仅 SGLang rollout（client.py 校验 vLLM 拒绝；AReaL NPU 栈不支持 SGLang）
   - examples/vlm/geometry3k_agent_grpo.py
   # Daytona 云沙箱评分示例，需 DAYTONA_API_KEY（见 README），CI 无外部服务
   - examples/sandbox_daytona/reward_example.py

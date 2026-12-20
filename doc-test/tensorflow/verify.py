@@ -51,8 +51,45 @@ export PYTHONPATH="$TFPLUGIN_INSTALL_PATH:${PYTHONPATH:-}"
 export JOB_ID=10087 ASCEND_DEVICE_ID=0
 npu-smi info
 cat > gelu.py <<'PY'
+import json
 import os
+import sys
+from importlib.util import find_spec
 from pathlib import Path
+
+# Record both launch paths before the adapter imports any dependencies.
+direct = sys.argv[1:] == ["--env-only"]
+mode = "direct" if direct else "msprof"
+snapshot = {
+    "sys.version": sys.version,
+    "sys.executable": sys.executable,
+    "realpath": os.path.realpath(sys.executable),
+    "sys.prefix": sys.prefix,
+    "sys.base_prefix": sys.base_prefix,
+    "sys.path": sys.path,
+    "PYTHONHOME": os.getenv("PYTHONHOME"),
+    "PYTHONPATH": os.getenv("PYTHONPATH"),
+    "VIRTUAL_ENV": os.getenv("VIRTUAL_ENV"),
+}
+for name in ("absl", "tensorflow", "npu_device"):
+    spec = find_spec(name)
+    snapshot[name + ".origin"] = spec.origin if spec else None
+
+print(f"[python/{mode}] {json.dumps(snapshot)}", flush=True)
+log_dir = Path(os.getenv("POD_LOG_DIR", "/tmp/doc-test-logs"))
+try:
+    (log_dir / f"python-{mode}.json").write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+    if not direct:
+        baseline = json.loads((log_dir / "python-direct.json").read_text(encoding="utf-8"))
+        changed = [key for key in snapshot if snapshot[key] != baseline.get(key)]
+        print("[python/diff] changed fields:", changed, flush=True)
+except (OSError, ValueError) as exc:
+    print(f"[python/{mode}] Cannot save or compare diagnostics: {exc}", flush=True)
+
+if direct:
+    import absl.logging
+    print("[python/direct] absl.logging:", absl.logging.__file__, flush=True)
+    sys.exit(0)
 
 import npu_device as npu
 npu.open().as_default()
@@ -77,6 +114,7 @@ PY
 # Keep msprof on the image Python and run TensorFlow in its Python 3.9 env.
 profile=$(mktemp -d "$PWD/profile.XXXXXX")
 export GELU_CHECK="$profile/numerical.pass"
+"$PWD/env/bin/python3" "$PWD/gelu.py" --env-only || echo "Direct Python probe failed ($?), continuing with msprof"
 msprof --output="$profile" --task-time=l1 --application="$PWD/env/bin/python3 $PWD/gelu.py"
 test -f "$GELU_CHECK" || { echo "GELU numerical check did not complete"; exit 1; }
 python3 - "$profile" <<'PY'

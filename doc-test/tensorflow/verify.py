@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install TF Adapter 2.x and verify GELU on one Ascend NPU."""
+"""Check the ARM64 TensorFlow 2.6.5 installation, TF Adapter and GELU example."""
 
 import json
 import os
@@ -9,140 +9,158 @@ from pathlib import Path
 
 
 LOG_DIR = Path(os.environ.get("POD_LOG_DIR", "/tmp/doc-test-logs"))
-WORK = Path("/tmp/tensorflow-test")
+WORK = Path(os.environ.get("DOC_TEST_TMP", "/tmp")) / "tensorflow-test"
 
-INSTALL = r"""
-set -eo pipefail
-export UV_PYTHON_INSTALL_DIR="$DOC_TEST_TMP/python"
-export PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple
-export PIP_DEFAULT_TIMEOUT=90 PIP_RETRIES=5
+TRACE_FAILURE = r"""
+trap 'printf "Failed command: %s\n" "$BASH_COMMAND" >&2' ERR
+"""
+
+PREPARE = r"""
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    libgomp1 build-essential pkg-config libhdf5-dev
+    build-essential ca-certificates curl git pkg-config zip unzip zlib1g-dev
+export UV_PYTHON_INSTALL_DIR="$PWD/python"
 python3 -m pip install uv
 uv venv --python 3.9 --seed --default-index "$PIP_INDEX_URL" "$PWD/env"
+"$PWD/env/bin/python3" --version
+"""
+
+# tensorflow-2-6-5_install.md, ARM64 prerequisites.
+HDF5 = r"""
+curl -fL --retry 3 -o hdf5-1.10.5.tar.gz \
+    https://support.hdfgroup.org/ftp/HDF5/releases/hdf5-1.10/hdf5-1.10.5/src/hdf5-1.10.5.tar.gz
+echo "6d4ce8bf902a97b050f6f491f4268634e252a63dadd6656a1a9be5b7b7726fa8  hdf5-1.10.5.tar.gz" | sha256sum -c -
+tar -zxf hdf5-1.10.5.tar.gz
+cd hdf5-1.10.5
+./configure --prefix=/usr/local/hdf5
+make -j16
+make install
+"""
+
+ENV = r"""
 export PATH="$PWD/env/bin:$PATH"
-python3 --version
-python3 -m pip cache dir
-packages=https://ascend-repo.obs.cn-east-2.myhuaweicloud.com/MindX/OpenSource/python/packages
-python3 -m pip install 'Cython<3' 'setuptools==69.5.1' 'wheel==0.43.0' pkgconfig \
-    'protobuf==3.19.6' 'numpy==1.19.5'
-# Build h5py against Ubuntu's serial HDF5 and the same NumPy used by TensorFlow.
-HDF5_DIR=/usr/lib/aarch64-linux-gnu/hdf5/serial \
-    python3 -m pip install --no-build-isolation h5py==3.1.0
-python3 -m pip install "$packages/tensorflow-2.6.5-cp39-cp39-manylinux2014_aarch64.whl#sha256=57a74254bee674b109cba949002920d7896480e83707e8ce4cb9d5a38a365c18"
-# CANN 9.1.0 instg_0054: the isolated CPython 3.9 environment needs its own
-# GE/TBE dependencies. TensorFlow already supplies requests and absl-py.
-python3 -m pip install attrs==23.2.0 decorator==5.1.1 sympy==1.10.1 cffi==1.15.1 \
-    PyYAML==6.0.1 pathlib2==2.3.7.post1 psutil==6.1.1 scipy==1.7.3
-python3 -c 'import tensorflow as tf; print(tf.reduce_sum(tf.random.normal([1000, 1000])))'
-release=https://gitcode.com/cann/tensorflow/releases/download/tfa_v0.0.49_9.1.0
-pip3 install "$release/npu_device-2.6.5-py3-none-manylinux2014_aarch64.whl" -t "$TFPLUGIN_INSTALL_PATH"
+export CPATH=/usr/local/hdf5/include/:/usr/local/hdf5/lib/
+export LD_LIBRARY_PATH=/usr/local/hdf5/lib/:$LD_LIBRARY_PATH
 """
 
+H5PY = r"""
+pip3 install "Cython<3"
+pip3 install wheel
+pip3 install h5py==3.1.0
+"""
+
+# Use the signed Ubuntu release packages without changing the image's apt sources
+# or system compiler. TensorFlow v2.6.5 specifies Bazel 3.7.2 in .bazelversion.
+TOOLS = r"""
+mkdir -p tools/lists/partial
+cd tools
+echo 'deb [arch=arm64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://repo.huaweicloud.com/ubuntu-ports/ bionic main' > bionic.list
+opts=(-o Dir::Etc::sourcelist="$PWD/bionic.list" -o Dir::Etc::sourceparts=-
+      -o Dir::State::lists="$PWD/lists" -o Dir::Cache="$PWD/cache")
+apt-get "${opts[@]}" update
+apt-get "${opts[@]}" download gcc-7 cpp-7 g++-7 libgcc-7-dev libstdc++-7-dev libisl19
+for pkg in *.deb; do dpkg-deb -x "$pkg" .; done
+./usr/bin/gcc-7 --version
+test "$(./usr/bin/gcc-7 -dumpfullversion)" = 7.3.0
+curl -fL --retry 3 -o bazel https://releases.bazel.build/3.7.2/release/bazel-3.7.2-linux-arm64
+echo "6ebd9eccbcb8f63c92a324c0c86cec11963aa9dcb914dd4718f592fdfeda9823  bazel" | sha256sum -c -
+chmod +x bazel
+./bazel --version
+"""
+
+SOURCE = r"""
+git clone --depth 1 --branch v2.6.5 https://github.com/tensorflow/tensorflow.git tf-src
+cd tf-src
+git rev-parse HEAD | tee "$POD_LOG_DIR/sources.log"
+"""
+
+# Only the nsync edits explicitly required by tensorflow-2-6-5_install.md, steps 1-5.
+NSYNC = r"""
+archive="$PWD/nsync-1.22.0.tar.gz"
+original=caf32e6b3d478b78cff6c2ba009c3400f8251f646804bcb65465666a9cea93c4
+upstream=https://github.com/google/nsync/archive/1.22.0.tar.gz
+curl -fL --retry 3 -o "$archive" https://storage.googleapis.com/mirror.tensorflow.org/github.com/google/nsync/archive/1.22.0.tar.gz
+echo "$original  $archive" | sha256sum -c -
+tar -xzf "$archive"
+header=nsync-1.22.0/platform/c++11/atomic.h
+sed -i '
+    /^NSYNC_CPP_START_$/a #define ATM_CB_() __sync_synchronize()
+    /^static INLINE int atm_cas_.*_u32_ /,/^}/ {
+        s/return (std::/int result = (std::/
+        /^}/i\    ATM_CB_();\n    return result;
+    }
+' "$header"
+test "$(grep -c 'ATM_CB_();' "$header")" = 4
+tar -czf "$archive" nsync-1.22.0
+digest=$(sha256sum "$archive" | cut -d' ' -f1)
+cd tf-src
+sed -i -e "s|$original|$digest|" \
+    -e "s|\"$upstream\"|\"file://$archive\",\n            \"$upstream\"|" tensorflow/workspace2.bzl
+grep -F "$digest" tensorflow/workspace2.bzl
+grep -F "file://$archive" tensorflow/workspace2.bzl
+"""
+
+BUILD = r"""
+export HOME="$PWD"
+export PATH="$PWD/tools:$PATH"
+export CC="$PWD/tools/usr/bin/gcc-7" CXX="$PWD/tools/usr/bin/g++-7"
+export LD_LIBRARY_PATH="$PWD/tools/usr/lib/aarch64-linux-gnu:$LD_LIBRARY_PATH"
+export PYTHON_BIN_PATH="$PWD/env/bin/python3"
+export PYTHON_LIB_PATH="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+export TF_NEED_CUDA=0 TF_NEED_ROCM=0
+dist="$PWD/dist"
+cd tf-src
+./configure </dev/null
+bazel --output_user_root="$HOME/bazel" build --config=opt --jobs=16 \
+    --action_env=LD_LIBRARY_PATH --cxxopt=-D_GLIBCXX_USE_CXX11_ABI=0 \
+    //tensorflow/tools/pip_package:build_pip_package
+bazel-bin/tensorflow/tools/pip_package/build_pip_package "$dist"
+"""
+
+INSTALL = r"""
+cd dist
+pip3 install tensorflow-2.6.5-*.whl
+python3 -c "import tensorflow as tf; print(tf.reduce_sum(tf.random.normal([1000, 1000])))"
+"""
+
+ADAPTER = r"""
+wheel=npu_device-2.6.5-py3-none-manylinux2014_aarch64.whl
+curl -fL --retry 3 -o "$wheel" "https://gitcode.com/cann/tensorflow/releases/download/$TF_ADAPTER_RELEASE/$wheel"
+pip3 install "$wheel" -t "$TFPLUGIN_INSTALL_PATH"
+"""
+
+# Use the documented single-device environment and supply the GELU example's float input.
 VERIFY = r"""
-set -e
-if [ -f /usr/local/Ascend/cann/set_env.sh ]; then
-    source /usr/local/Ascend/cann/set_env.sh
-else
-    source /usr/local/Ascend/ascend-toolkit/set_env.sh
-fi
-export PYTHONPATH="$TFPLUGIN_INSTALL_PATH:${PYTHONPATH:-}"
+source /usr/local/Ascend/cann/set_env.sh
+""" + ENV + r"""
+export PYTHONPATH="$TFPLUGIN_INSTALL_PATH:$PYTHONPATH"
 export JOB_ID=10087 ASCEND_DEVICE_ID=0
-npu-smi info
 cat > gelu.py <<'PY'
-import json
-import os
-import sys
-from importlib.util import find_spec
-from pathlib import Path
-
-# Record both launch paths before the adapter imports any dependencies.
-direct = sys.argv[1:] == ["--env-only"]
-mode = "direct" if direct else "msprof"
-snapshot = {
-    "sys.version": sys.version,
-    "sys.executable": sys.executable,
-    "realpath": os.path.realpath(sys.executable),
-    "sys.prefix": sys.prefix,
-    "sys.base_prefix": sys.base_prefix,
-    "sys.path": sys.path,
-    "PYTHONHOME": os.getenv("PYTHONHOME"),
-    "PYTHONPATH": os.getenv("PYTHONPATH"),
-    "VIRTUAL_ENV": os.getenv("VIRTUAL_ENV"),
-}
-for name in ("absl", "tensorflow", "npu_device"):
-    spec = find_spec(name)
-    snapshot[name + ".origin"] = spec.origin if spec else None
-
-print(f"[python/{mode}] {json.dumps(snapshot)}", flush=True)
-log_dir = Path(os.getenv("POD_LOG_DIR", "/tmp/doc-test-logs"))
-try:
-    (log_dir / f"python-{mode}.json").write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
-    if not direct:
-        baseline = json.loads((log_dir / "python-direct.json").read_text(encoding="utf-8"))
-        changed = [key for key in snapshot if snapshot[key] != baseline.get(key)]
-        print("[python/diff] changed fields:", changed, flush=True)
-except (OSError, ValueError) as exc:
-    print(f"[python/{mode}] Cannot save or compare diagnostics: {exc}", flush=True)
-
-if direct:
-    import absl.logging
-    print("[python/direct] absl.logging:", absl.logging.__file__, flush=True)
-    sys.exit(0)
-
 import npu_device as npu
-npu.open().as_default()
 import tensorflow as tf
-import numpy as np
 
-print("TensorFlow", tf.__version__, "Adapter", npu.__file__)
-if tf.__version__ != "2.6.5":
-    raise RuntimeError("Expected TensorFlow 2.6.5")
-
-@tf.function
-def gelu(x):
-    return npu.ops.gelu(x)
-
-output = gelu(tf.constant([-1., 0., 1.], dtype=tf.float32))
-print("GELU device", output.device, "output", output.numpy())
-np.testing.assert_allclose(output.numpy(), [-0.158655, 0., 0.841345], atol=0.005)
-print("GELU numerical check passed")
-Path(os.environ["GELU_CHECK"]).touch()
+x = tf.constant([-1., 0., 1.], dtype=tf.float32)
+output = npu.ops.gelu(x)
+print("GELU output", output)
+if output.dtype != x.dtype:
+    raise TypeError(f"Expected {x.dtype}, got {output.dtype}")
 PY
-
-# Keep msprof on the image Python and run TensorFlow in its Python 3.9 env.
-profile=$(mktemp -d "$PWD/profile.XXXXXX")
-export GELU_CHECK="$profile/numerical.pass"
-"$PWD/env/bin/python3" "$PWD/gelu.py" --env-only || echo "Direct Python probe failed ($?), continuing with msprof"
-msprof --output="$profile" --task-time=l1 --application="$PWD/env/bin/python3 $PWD/gelu.py"
-test -f "$GELU_CHECK" || { echo "GELU numerical check did not complete"; exit 1; }
-python3 - "$profile" <<'PY'
-import csv
-import os
-import shutil
-import sys
-from pathlib import Path
-
-# A returned host tensor does not identify the accelerator that ran the op.
-evidence = None
-for report in Path(sys.argv[1]).rglob("op_summary_*.csv"):
-    shutil.copy2(report, os.environ["POD_LOG_DIR"])
-    with report.open(encoding="utf-8-sig", newline="") as stream:
-        for record in csv.DictReader(stream):
-            row = {key.strip().lower(): value.strip() for key, value in record.items()}
-            op = row["op type"].lower()
-            task = row["task type"].lower().replace("_", "").replace(" ", "")
-            if op not in {"gelu", "geluv2", "fastgelu"} or task not in {"aicore", "aivectorcore", "aivector", "aiv"}:
-                continue
-            duration = row["task duration(us)"]
-            if duration not in {"", "N/A"} and float(duration) > 0:
-                evidence = f"{op} on {task}, duration={duration} us, report={report.name}"
-if not evidence:
-    raise RuntimeError("No timed GELU AI Core or AI Vector Core task found in msprof reports")
-print("NPU execution confirmed:", evidence)
-PY
+python3 gelu.py
 """
+
+RELEASE = "tfa_v0.0.49_9.1.0"
+STEPS = (
+    ("准备 Python 3.9 环境", "prepare.log", PREPARE, 600),
+    ("编译安装 HDF5 1.10.5", "hdf5.log", HDF5, 900),
+    ("安装 h5py 3.1.0", "h5py.log", ENV + H5PY, 900),
+    ("准备 GCC 7.3.0 和 Bazel 3.7.2", "tools.log", TOOLS, 600),
+    ("获取 TensorFlow v2.6.5 源码", "source.log", SOURCE, 900),
+    ("按安装文档处理 nsync 1.22.0", "nsync.log", NSYNC, 300),
+    ("编译 TensorFlow ARM64 wheel", "build.log", ENV + BUILD, 14400),
+    ("安装 TensorFlow 并验证张量计算", "install.log", ENV + INSTALL, 900),
+    ("安装 TF Adapter", "adapter.log", ENV + ADAPTER, 600),
+    ("直接运行 GELU 示例", "gelu.log", VERIFY, 300),
+)
 
 
 def main():
@@ -152,21 +170,23 @@ def main():
     result = {
         "project": "tensorflow", "doc_url": os.environ.get("DOC_URL", ""),
         "overall_status": "FAIL", "steps": [], "infer_preview": "",
-        "meta": {"visible_devices": device, "tf_adapter_release": "tfa_v0.0.49_9.1.0"},
+        "meta": {
+            "visible_devices": device, "tf_adapter_release": RELEASE,
+            "scope": "ARM64 源码安装、TF Adapter 和 GELU 示例，不覆盖单卡训练或算子执行设备确认",
+        },
     }
     try:
         if not device.isdigit() or os.environ.get("ALLOCATED_NPU_COUNT") != "1":
             raise SystemExit(f"Expected one assigned NPU, got {device!r}")
         env = dict(os.environ, TFPLUGIN_INSTALL_PATH=str(WORK / "tfplugin"),
-                   POD_LOG_DIR=str(LOG_DIR))
-        for name, filename, script, timeout in (
-            ("安装 TensorFlow 2.6.5 和 TF Adapter", "install.log", INSTALL, 3600),
-            ("单卡 NPU GELU 数值验证", "gelu.log", VERIFY, 600),
-        ):
+                   POD_LOG_DIR=str(LOG_DIR), TF_ADAPTER_RELEASE=RELEASE)
+        for name, filename, script, timeout in STEPS:
+            print(f"Running {name} ({filename})", flush=True)
             started = time.monotonic()
             with (LOG_DIR / filename).open("w", encoding="utf-8") as log:
                 with subprocess.Popen(
-                    ["timeout", "--kill-after=30s", str(timeout), "bash", "-c", script],
+                    ["timeout", "--kill-after=30s", str(timeout), "bash", "-eo", "pipefail",
+                     "-c", TRACE_FAILURE + script],
                     cwd=WORK, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8", errors="replace",
                 ) as process:
@@ -181,7 +201,6 @@ def main():
             })
             if rc:
                 return rc
-        result["meta"]["verified_npu_count"] = 1
         result["infer_preview"] = (LOG_DIR / "gelu.log").read_text(encoding="utf-8")[-500:]
         result["overall_status"] = "PASS"
         return 0

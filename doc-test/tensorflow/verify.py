@@ -46,7 +46,18 @@ export LD_LIBRARY_PATH=/usr/local/hdf5/lib/:$LD_LIBRARY_PATH
 H5PY = r"""
 pip3 install "Cython<3"
 pip3 install wheel
-pip3 install h5py==3.1.0
+export HDF5_DIR=/usr/local/hdf5
+# Use the guide's Cython limit and the NumPy range declared by TensorFlow 2.6.5.
+constraints="$PWD/h5py-constraints.txt"
+printf '%s\n' 'Cython<3' 'numpy~=1.19.2' > "$constraints"
+if ! pip3 install h5py==3.1.0 -c "$constraints" --build-constraint "$constraints"; then
+    echo "pip3 install h5py==3.1.0 failed. Trying the documented source build."
+    curl -fL --retry 3 -o h5py-3.1.0.zip https://github.com/h5py/h5py/archive/refs/tags/3.1.0.zip
+    unzip h5py-3.1.0.zip
+    cd h5py-3.1.0
+    python3 setup.py build
+    python3 setup.py install
+fi
 """
 
 # Use the signed Ubuntu release packages without changing the image's apt sources

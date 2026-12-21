@@ -151,43 +151,43 @@ supported:
   #     - --enable_npu_flash_attention
   #   timeout_minutes: 300
 
-  # # Sana 1600M LoRA（单卡 a2-1）
-  # - path: examples/dreambooth/train_dreambooth_lora_sana.py
-  #   profile: diffusers-sana
-  #   runner: linux-aarch64-a2-1
-  #   image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-  #   a3_runner: linux-aarch64-a3-800i-2
-  #   a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-  #   overlay_args:
-  #     - --pretrained_model_name_or_path Efficient-Large-Model/Sana_1600M_1024px_BF16_diffusers
-  #     - --dataset_name lambdalabs/naruto-blip-captions
-  #     - --instance_prompt "a photo of sks dog"
-  #     - --output_dir ${CI_OUTPUT_DIR}
-  #     - --resolution 256
-  #     - --train_batch_size 1
-  #     - --gradient_checkpointing
-  #     - --max_train_steps 2
-  #     - --mixed_precision bf16
-  #     - --enable_npu_flash_attention
-  #   timeout_minutes: 240
+  # Sana 1600M LoRA（单卡 a2-1）
+  - path: examples/dreambooth/train_dreambooth_lora_sana.py
+    profile: diffusers-sana
+    runner: linux-aarch64-a2-1
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-2
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    overlay_args:
+      - --pretrained_model_name_or_path Efficient-Large-Model/Sana_1600M_1024px_BF16_diffusers
+      - --dataset_name lambdalabs/naruto-blip-captions
+      - --instance_prompt "a photo of sks dog"
+      - --output_dir ${CI_OUTPUT_DIR}
+      - --resolution 256
+      - --train_batch_size 1
+      - --gradient_checkpointing
+      - --max_train_steps 2
+      - --mixed_precision bf16
+      - --enable_npu_flash_attention
+    timeout_minutes: 240
 
-  # # PixArt-α ControlNet。T5-XXL 文本编码器，模型由 setup 预下（跳过用不上的
-  # # fp16 分片省一半）。--train_batch_size 默认 16 必须压 1；bf16 + 梯度检查点
-  # # 压显存。
-  # - path: examples/research_projects/pixart/train_pixart_controlnet_hf.py
-  #   profile: diffusers-pixart
-  #   runner: linux-aarch64-a2-1
-  #   image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-  #   a3_runner: linux-aarch64-a3-800i-2
-  #   a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-  #   overlay_args:
-  #     - --pretrained_model_name_or_path ${PIXART_MODEL_PATH}
-  #     - --dataset_name fusing/fill50k
-  #     - --output_dir ${CI_OUTPUT_DIR}
-  #     - --train_batch_size 1
-  #     - --mixed_precision bf16
-  #     - --max_train_steps 2
-  #   timeout_minutes: 240
+  # PixArt-α ControlNet。T5-XXL 文本编码器，模型由 setup 预下（跳过用不上的
+  # fp16 分片省一半）。--train_batch_size 默认 16 必须压 1；bf16 + 梯度检查点
+  # 压显存。
+  - path: examples/research_projects/pixart/train_pixart_controlnet_hf.py
+    profile: diffusers-pixart
+    runner: linux-aarch64-a2-1
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-2
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    overlay_args:
+      - --pretrained_model_name_or_path ${PIXART_MODEL_PATH}
+      - --dataset_name fusing/fill50k
+      - --output_dir ${CI_OUTPUT_DIR}
+      - --train_batch_size 1
+      - --mixed_precision bf16
+      - --max_train_steps 2
+    timeout_minutes: 240
 
   # # T2I-Adapter SDXL（fill10）。fp32：--mixed_precision 下预计算 prompt embeddings
   # # 经 datasets/Arrow 落盘为 float32，训练循环不 cast → SDPA dtype 冲突。
@@ -410,31 +410,31 @@ supported:
   #     - --seed 42
   #   timeout_minutes: 240
 
-  # # SDXL LPL（Latent Prompt Learning）。脚本自带 torch_npu 适配；
-  # # --use_lpl 启用 LPL loss，--enable_npu_flash_attention 覆盖 diffusers 的
-  # # NPU 专属接口（unet.enable_npu_flash_attention）。
-  # # 显存账同 t2i_sdxl（a2-2 + ZeRO-2 + bf16）。
-  # - path: examples/research_projects/lpl/train_sdxl_lpl.py
-  #   profile: diffusers-sdxl-full
-  #   launcher: accelerate-deepspeed
-  #   runner: linux-aarch64-a2-2
-  #   npu_devices: '0,1'
-  #   image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-  #   a3_runner: linux-aarch64-a3-800i-2
-  #   a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-  #   overlay_args:
-  #     - --pretrained_model_name_or_path stabilityai/stable-diffusion-xl-base-1.0
-  #     - --variant fp16
-  #     - --dataset_name lambdalabs/naruto-blip-captions
-  #     - --output_dir ${CI_OUTPUT_DIR}
-  #     - --resolution 256
-  #     - --mixed_precision bf16
-  #     - --train_batch_size 1
-  #     - --gradient_checkpointing
-  #     - --use_lpl
-  #     - --enable_npu_flash_attention
-  #     - --max_train_steps 2
-  #   timeout_minutes: 240
+  # SDXL LPL（Latent Prompt Learning）。脚本自带 torch_npu 适配；
+  # --use_lpl 启用 LPL loss，--enable_npu_flash_attention 覆盖 diffusers 的
+  # NPU 专属接口（unet.enable_npu_flash_attention）。
+  # 显存账同 t2i_sdxl（a2-2 + ZeRO-2 + bf16）。
+  - path: examples/research_projects/lpl/train_sdxl_lpl.py
+    profile: diffusers-sdxl-full
+    launcher: accelerate-deepspeed
+    runner: linux-aarch64-a2-2
+    npu_devices: '0,1'
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-2
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    overlay_args:
+      - --pretrained_model_name_or_path stabilityai/stable-diffusion-xl-base-1.0
+      - --variant fp16
+      - --dataset_name lambdalabs/naruto-blip-captions
+      - --output_dir ${CI_OUTPUT_DIR}
+      - --resolution 256
+      - --mixed_precision bf16
+      - --train_batch_size 1
+      - --gradient_checkpointing
+      - --use_lpl
+      - --enable_npu_flash_attention
+      - --max_train_steps 2
+    timeout_minutes: 240
 
   # # Kandinsky 2.2 decoder（全量）。fp16：decoder 9.84GB fp32 + Adam 会 OOM。
   # # 不传 --validation_prompts（否则加载 26.57GB 的 prior）。
@@ -843,21 +843,21 @@ supported:
   #     - --mixed_precision fp16
   #   timeout_minutes: 150
 
-  # # SD1.5 LoRA
-  # - path: examples/text_to_image/train_text_to_image_lora.py
-  #   profile: diffusers-text-to-image
-  #   runner: linux-aarch64-a2-1
-  #   image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-  #   a3_runner: linux-aarch64-a3-800i-2
-  #   a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-  #   overlay_args:
-  #     - --pretrained_model_name_or_path ${SD15_MODEL_PATH}
-  #     - --dataset_name hf-internal-testing/dummy_image_text_data
-  #     - --output_dir ${CI_OUTPUT_DIR}
-  #     - --resolution 64
-  #     - --train_batch_size 1 --gradient_accumulation_steps 1 --max_train_steps 2
-  #     - --mixed_precision fp16
-  #   timeout_minutes: 150
+  # SD1.5 LoRA
+  - path: examples/text_to_image/train_text_to_image_lora.py
+    profile: diffusers-text-to-image
+    runner: linux-aarch64-a2-1
+    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+    a3_runner: linux-aarch64-a3-800i-2
+    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+    overlay_args:
+      - --pretrained_model_name_or_path ${SD15_MODEL_PATH}
+      - --dataset_name hf-internal-testing/dummy_image_text_data
+      - --output_dir ${CI_OUTPUT_DIR}
+      - --resolution 64
+      - --train_batch_size 1 --gradient_accumulation_steps 1 --max_train_steps 2
+      - --mixed_precision fp16
+    timeout_minutes: 150
 
 
   # # SD1.5

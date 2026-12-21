@@ -515,6 +515,7 @@ declare -A PROFILE_ASSETS=(
   [diffusers-multi-subject-inpaint]="sd15-inpaint"
   [diffusers-realfill]="sd15-inpaint"
   [diffusers-bria-fibo2]="bria-fibo2"
+  [diffusers-sdxl-full]="sdxl"
   [diffusers-t2i-adapter]="sdxl"
   [diffusers-sdxl]="sdxl"
 )

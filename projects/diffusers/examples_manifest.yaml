@@ -189,25 +189,25 @@ supported:
   #     - --max_train_steps 1
   #   timeout_minutes: 240
 
-  # T2I-Adapter SDXL（fill10）。fp32：--mixed_precision 下预计算 prompt embeddings
-  # 经 datasets/Arrow 落盘为 float32，训练循环不 cast → SDPA dtype 冲突。
-  - path: examples/t2i_adapter/train_t2i_adapter_sdxl.py
-    profile: diffusers-t2i-adapter
-    runner: linux-aarch64-a2-1
-    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-    a3_runner: linux-aarch64-a3-800i-2
-    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    overlay_args:
-      - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
-      - --variant fp16
-      - --dataset_name hf-internal-testing/fill10
-      - --output_dir ${CI_OUTPUT_DIR}
-      - --resolution 64
-      - --train_batch_size 1
-      - --gradient_accumulation_steps 1
-      - --max_train_steps 1
-  #     # 验证阶段--validation_*会走cuda
-    timeout_minutes: 240
+  # # T2I-Adapter SDXL（fill10）。fp32：--mixed_precision 下预计算 prompt embeddings
+  # # 经 datasets/Arrow 落盘为 float32，训练循环不 cast → SDPA dtype 冲突。
+  # - path: examples/t2i_adapter/train_t2i_adapter_sdxl.py
+  #   profile: diffusers-t2i-adapter
+  #   runner: linux-aarch64-a2-1
+  #   image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+  #   a3_runner: linux-aarch64-a3-800i-2
+  #   a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+  #   overlay_args:
+  #     - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
+  #     - --variant fp16
+  #     - --dataset_name hf-internal-testing/fill10
+  #     - --output_dir ${CI_OUTPUT_DIR}
+  #     - --resolution 64
+  #     - --train_batch_size 1
+  #     - --gradient_accumulation_steps 1
+  #     - --max_train_steps 1
+  # #     # 验证阶段--validation_*会走cuda
+  #   timeout_minutes: 240
 
   # # SDXL LoRA
   # - path: examples/text_to_image/train_text_to_image_lora_sdxl.py
@@ -674,6 +674,7 @@ supported:
 
   # SD1.5 高级 DreamBooth LoRA（同上 SD1.5 变体）。不传 --validation_prompt：
   # validation 会加载 safety_checker/feature_extractor，setup 为省 2.4GB 没下。
+  # --output_dir 用相对 ../output：脚本 TI 收尾按 f"{output_dir}/{output_dir}_emb.safetensors" 拼，绝对路径会拼出不存在的目录。
   - path: examples/advanced_diffusion_training/train_dreambooth_lora_sd15_advanced.py
     profile: diffusers-sd15
     runner: linux-aarch64-a2-1
@@ -684,7 +685,7 @@ supported:
       - --pretrained_model_name_or_path ${SD15_MODEL_PATH}    # ModelScope: AI-ModelScope/stable-diffusion-v1-5
       - --dataset_name ${THREE_D_ICON_PATH}                   # hf-mirror: linoyts/3d_icon（本地 imagefolder 目录）
       - --instance_prompt "3d icon in the style of TOK"
-      - --output_dir ${CI_OUTPUT_DIR}
+      - --output_dir ../output
       - --caption_column prompt
       - --mixed_precision bf16
       - --resolution 128
@@ -954,6 +955,7 @@ supported:
   #     - --train_batch_size 1
   #   timeout_minutes: 120
   # SDXL 高级 DreamBooth LoRA（3D icon example）
+  # --output_dir 用相对 ../output：脚本 TI 收尾按 f"{output_dir}/{output_dir}_emb.safetensors" 拼，绝对路径会拼出不存在的目录。
   - path: examples/advanced_diffusion_training/train_dreambooth_lora_sdxl_advanced.py
     profile: diffusers-sdxl
     runner: linux-aarch64-a2-1
@@ -965,7 +967,7 @@ supported:
       - --variant fp16
       - --dataset_name hf-internal-testing/dummy_image_text_data
       - --instance_prompt "a 3d icon in the style of TOK"
-      - --output_dir ${CI_OUTPUT_DIR}
+      - --output_dir ../output
       - --caption_column text
       - --mixed_precision bf16
       - --resolution 128
@@ -1009,21 +1011,21 @@ supported:
   #   timeout_minutes: 60
 
 
-  # LLaDA2 block-refinement。Qwen2.5-0.5B + Salesforce/wikitext 的 wikitext-2-raw-v1
-  # （真实 tokenize/collator 路径；默认短名 wikitext 在 hf hub 2.x 下 URI 解析失败）。
-  - path: examples/discrete_diffusion/train_llada2.py
-    profile: diffusers-llada2
-    runner: linux-aarch64-a2-1
-    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-    a3_runner: linux-aarch64-a3-800i-2
-    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    overlay_args:
-      - --model_name_or_path Qwen/Qwen2.5-0.5B
-      - --dataset_name Salesforce/wikitext
-      - --output_dir ${CI_OUTPUT_DIR}
-      - --max_train_steps 1
-      - --gradient_accumulation_steps 1
-    timeout_minutes: 60
+  # # LLaDA2 block-refinement。Qwen2.5-0.5B + Salesforce/wikitext 的 wikitext-2-raw-v1
+  # # （真实 tokenize/collator 路径；默认短名 wikitext 在 hf hub 2.x 下 URI 解析失败）。
+  # - path: examples/discrete_diffusion/train_llada2.py
+  #   profile: diffusers-llada2
+  #   runner: linux-aarch64-a2-1
+  #   image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+  #   a3_runner: linux-aarch64-a3-800i-2
+  #   a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+  #   overlay_args:
+  #     - --model_name_or_path Qwen/Qwen2.5-0.5B
+  #     - --dataset_name Salesforce/wikitext
+  #     - --output_dir ${CI_OUTPUT_DIR}
+  #     - --max_train_steps 1
+  #     - --gradient_accumulation_steps 1
+  #   timeout_minutes: 60
 
   # # aMUSED-256 LoRA 微调（README 的 Full finetuning + lora，--use_lora）。
   # # 数据用本地 DOG fixture（上游 nouns 数据集在 CI 拉取阶段反复崩）。

@@ -63,7 +63,7 @@ fi
 
 # The ARM64 guide requires GCC 7.3.0. Install GNU's release alongside the system compiler.
 GCC = r"""
-curl -fL --retry 3 -O https://gcc.gnu.org/pub/gcc/releases/gcc-7.3.0/gcc-7.3.0.tar.xz
+curl -fL --retry 3 -O https://repo.huaweicloud.com/gnu/gcc/gcc-7.3.0/gcc-7.3.0.tar.xz
 echo "ad41a7e4584e40e92cdf860bc0288500fbaf5dfb7e8c3fcabe9eba809c87bcfa85b46c19c19921b0cdf6d05483faede8287bb9ea120c0d1559449a70e602c8d4  gcc-7.3.0.tar.xz" | sha512sum -c -
 tar --no-same-owner -xf gcc-7.3.0.tar.xz
 mkdir gcc-build

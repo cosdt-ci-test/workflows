@@ -257,6 +257,8 @@ def snapshot(name: str, ms_id: str, **kwargs) -> None:
 
 
 def hf_snapshot(repo_id: str, **kwargs) -> str:
+    import time
+
     from huggingface_hub import snapshot_download as hf_snapshot_download
 
     last: Exception | None = None
@@ -266,6 +268,10 @@ def hf_snapshot(repo_id: str, **kwargs) -> str:
         except Exception as exc:  # noqa: BLE001 - retry, then report
             last = exc
             print(f"retry {attempt}/{DOWNLOAD_ATTEMPTS} {repo_id}: {type(exc).__name__}: {exc}", flush=True)
+            # hf-mirror answers HTTP 429 with a short Retry-After (window ~300s);
+            # back off instead of hammering the same window.
+            if attempt < DOWNLOAD_ATTEMPTS:
+                time.sleep(20 * attempt)
     raise last
 
 
@@ -774,7 +780,7 @@ for attempt in range(1, 4):
     except Exception as exc:  # noqa: BLE001
         last = exc
         print(f"retry {attempt}/3 Salesforce/wikitext: {type(exc).__name__}: {exc}", flush=True)
-        time.sleep(5)
+        time.sleep(20 * attempt)
 else:
     print(f"llada2 pre-warm failed (run step may still resolve from hub): {last}", flush=True)
 PY

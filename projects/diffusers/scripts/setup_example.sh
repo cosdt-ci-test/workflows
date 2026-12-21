@@ -139,7 +139,7 @@ install_example_stack() {
 }
 
 # download_assets <what>: comma-separated tokens from
-# {sd15, sd15-inpaint, 3d-icon, cogvideo, cogvideo-dataset, sana-sprint, bria-fibo2}. Each
+# {sd15, sd15-inpaint, sdxl, 3d-icon, cogvideo, cogvideo-dataset, sana-sprint, bria-fibo2}. Each
 # token exports a path to GITHUB_ENV under the name overlay_args reference:
 #   sd15         -> SD15_MODEL_PATH     (AI-ModelScope/stable-diffusion-v1-5)
 #   sd15-inpaint -> SD15_INPAINT_PATH   (AI-ModelScope/stable-diffusion-inpainting)
@@ -148,6 +148,7 @@ install_example_stack() {
 #   cogvideo-dataset -> COGVIDEOX_DATASET_DIR
 #   sana-sprint  -> SANA_SPRINT_TEACHER_PATH (HF)
 #   bria-fibo2   -> BRIA_FIBO2_MODEL_PATH (briaai/Fibo-2.0-dev)
+#   sdxl         -> SDXL_MODEL_PATH     (AI-ModelScope/stable-diffusion-xl-base-1.0，仅 fp16 权重)
 download_assets() {
   DIFFUSERS_DOWNLOAD="$1" python - <<'PY'
 import os
@@ -287,6 +288,23 @@ if "sd15" in WANT:
         # duplicates (the repo ships safetensors for those). safety_checker's
         # .bin is kept: some mirrors ship that component as .bin only.
         ignore_file_pattern=["*.fp16.*", "unet/*.bin", "vae/*.bin", "text_encoder/*.bin"],
+    )
+
+# SDXL base（SDXL 条目都传 --variant fp16）：只取 fp16 权重 + 配置，
+# 跳过 fp32 重复与顶层单文件 checkpoint（~16GB）。
+if "sdxl" in WANT:
+    snapshot(
+        "SDXL_MODEL_PATH",
+        "AI-ModelScope/stable-diffusion-xl-base-1.0",
+        allow_file_pattern=[
+            "model_index.json",
+            "scheduler/*",
+            "tokenizer/*", "tokenizer_2/*",
+            "text_encoder/config.json", "text_encoder/model.fp16.safetensors",
+            "text_encoder_2/config.json", "text_encoder_2/model.fp16.safetensors",
+            "unet/config.json", "unet/diffusion_pytorch_model.fp16.safetensors",
+            "vae/config.json", "vae/diffusion_pytorch_model.fp16.safetensors",
+        ],
     )
 
 # SD 1.5 inpainting (9-channel unet: 4 latent + 4 masked-latent + 1 mask).
@@ -462,6 +480,8 @@ declare -A PROFILE_ASSETS=(
   [diffusers-multi-subject-inpaint]="sd15-inpaint"
   [diffusers-realfill]="sd15-inpaint"
   [diffusers-bria-fibo2]="bria-fibo2"
+  [diffusers-t2i-adapter]="sdxl"
+  [diffusers-sdxl]="sdxl"
 )
 
 # fusing/fill50k is a script-based dataset, so the controlnet examples need it.

@@ -196,7 +196,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-2
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     overlay_args:
-      - --pretrained_model_name_or_path stabilityai/stable-diffusion-xl-base-1.0
+      - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
       - --variant fp16
       - --dataset_name hf-internal-testing/fill10
       - --output_dir ${CI_OUTPUT_DIR}
@@ -204,7 +204,7 @@ supported:
       - --train_batch_size 1
       - --gradient_accumulation_steps 1
       - --max_train_steps 1
-      - --mixed_precision bf16
+      - --mixed_precision fp16
   #     # 验证阶段--validation_*会走cuda
     timeout_minutes: 240
 
@@ -960,7 +960,7 @@ supported:
     a3_runner: linux-aarch64-a3-800i-2
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     overlay_args:
-      - --pretrained_model_name_or_path stabilityai/stable-diffusion-xl-base-1.0
+      - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
       - --variant fp16
       - --dataset_name hf-internal-testing/dummy_image_text_data
       - --instance_prompt "a 3d icon in the style of TOK"
@@ -1008,8 +1008,8 @@ supported:
   #   timeout_minutes: 60
 
 
-  # LLaDA2 block-refinement。Qwen2.5-0.5B + wikitext-2（真实 tokenize/collator 路径，
-  # 走 hf-mirror 下载；不再用 --use_dummy_data 绕过数据管线）。
+  # LLaDA2 block-refinement。Qwen2.5-0.5B + Salesforce/wikitext 的 wikitext-2-raw-v1
+  # （真实 tokenize/collator 路径；默认短名 wikitext 在 hf hub 2.x 下 URI 解析失败）。
   - path: examples/discrete_diffusion/train_llada2.py
     profile: diffusers-llada2
     runner: linux-aarch64-a2-1
@@ -1018,6 +1018,7 @@ supported:
     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
     overlay_args:
       - --model_name_or_path Qwen/Qwen2.5-0.5B
+      - --dataset_name Salesforce/wikitext
       - --output_dir ${CI_OUTPUT_DIR}
       - --max_train_steps 1
       - --gradient_accumulation_steps 1

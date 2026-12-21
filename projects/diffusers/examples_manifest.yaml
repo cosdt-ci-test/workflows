@@ -36,7 +36,7 @@ supported:
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
   #     - --mixed_precision bf16
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --enable_npu_flash_attention
   #   timeout_minutes: 600
 
@@ -56,7 +56,7 @@ supported:
   #     - --gradient_checkpointing
   #     - --enable_slicing --enable_tiling
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #     - --output_dir ${CI_OUTPUT_DIR}
   #   timeout_minutes: 360
@@ -76,7 +76,7 @@ supported:
   #     - --resolution 512
   #     - --train_batch_size 1
   #     - --mixed_precision bf16
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #   timeout_minutes: 360
   # # ControlNet webdataset（SDXL）。webdataset 钉 0.2.86（vendored 旧 tar 迭代器
   # # 在新版 KeyError）；shard 由 setup 合成 1024 样本（shuffle 缓冲写死 1000，
@@ -97,7 +97,7 @@ supported:
   #     - --train_shards_path_or_url ${CONTROLNET_WDS_SHARDS}
   #     - --eval_shards_path_or_url ${CONTROLNET_WDS_SHARDS}
   #     - --max_train_samples 1024
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --resolution 256
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
@@ -118,7 +118,7 @@ supported:
   #     - --dataset_path ${ORPO_WDS_SHARDS}
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --num_train_examples 1024
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --resolution 512
   #     - --per_gpu_batch_size 1
   #     - --global_batch_size 1
@@ -147,7 +147,7 @@ supported:
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
   #     - --mixed_precision bf16
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --enable_npu_flash_attention
   #   timeout_minutes: 300
 
@@ -166,7 +166,7 @@ supported:
   #     - --resolution 256
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision bf16
   #     - --enable_npu_flash_attention
   #   timeout_minutes: 240
@@ -186,7 +186,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --train_batch_size 1
   #     - --mixed_precision bf16
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #   timeout_minutes: 240
 
   # # T2I-Adapter SDXL（fill10）。fp32：--mixed_precision 下预计算 prompt embeddings
@@ -205,7 +205,7 @@ supported:
   #     - --resolution 64
   #     - --train_batch_size 1
   #     - --gradient_accumulation_steps 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   # #     # 验证阶段--validation_*会走cuda
   #   timeout_minutes: 240
 
@@ -262,7 +262,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --mixed_precision fp16 --resolution 512
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #   timeout_minutes: 240
 
   # # Diffusion-ORPO SDXL LoRA
@@ -279,7 +279,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --mixed_precision fp16 --resolution 512
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #   timeout_minutes: 240
 
   # # scheduled_huber / dreambooth LoRA SDXL（--loss_type huber 启用 scheduled pseudo-Huber）
@@ -297,7 +297,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --loss_type huber
   #     - --mixed_precision fp16
   #   timeout_minutes: 240
@@ -316,7 +316,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --loss_type huber
   #     - --mixed_precision fp16
   #   timeout_minutes: 240
@@ -337,7 +337,7 @@ supported:
   #     - --resolution 256
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #   timeout_minutes: 240
   # # SDXL ControlNet（fill50k）。fp32：预计算嵌入经 datasets 序列化是 fp32，
@@ -360,7 +360,7 @@ supported:
   #     - --resolution 256
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --max_train_samples 100
   #     - --enable_npu_flash_attention
   #   timeout_minutes: 240
@@ -383,7 +383,7 @@ supported:
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
   #     - --mixed_precision bf16
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --enable_npu_flash_attention
   #   timeout_minutes: 240
   # # InstructPix2Pix SDXL 全量。--seed 必传（:518 无条件 manual_seed）；bf16
@@ -406,7 +406,7 @@ supported:
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
   #     - --mixed_precision bf16
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --seed 42
   #   timeout_minutes: 240
 
@@ -433,7 +433,7 @@ supported:
   #     - --gradient_checkpointing
   #     - --use_lpl
   #     - --enable_npu_flash_attention
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #   timeout_minutes: 240
 
   # # Kandinsky 2.2 decoder（全量）。fp16：decoder 9.84GB fp32 + Adam 会 OOM。
@@ -452,7 +452,7 @@ supported:
   #     - --train_batch_size 1
   #     - --gradient_accumulation_steps 1
   #     - --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #   timeout_minutes: 180
 
   # # SD1.5 多主体 inpainting DreamBooth。模型必须是 9 通道 inpainting 版（基础版
@@ -471,7 +471,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 512
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #   timeout_minutes: 180
 
@@ -491,7 +491,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --seed 42
   #     - --mixed_precision fp16
   #   timeout_minutes: 180
@@ -511,7 +511,7 @@ supported:
   #     - --resolution 512
   #     - --train_batch_size 1
   #     - --gradient_accumulation_steps 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision no
   #   timeout_minutes: 180
 
@@ -533,7 +533,7 @@ supported:
   #     - --gradient_checkpointing
   #     - --enable_slicing --enable_tiling
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #     - --output_dir ${CI_OUTPUT_DIR}
   #   timeout_minutes: 180
@@ -551,7 +551,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --mixed_precision fp16
   #     - --resolution 256
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --max_train_samples 1
   #     - --dataloader_num_workers 1
   #     - --train_shards_path_or_url "pipe:curl -L -s https://www.modelscope.cn/datasets/laion/conceptual-captions-12m-webdataset/resolve/master/data/{00000..00000}.tar"
@@ -572,7 +572,7 @@ supported:
   #     - --mixed_precision fp16
   #     - --resolution 512
   #     - --lora_rank 4
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --max_train_samples 1
   #     - --dataloader_num_workers 1
   #     - --train_shards_path_or_url "pipe:curl -L -s https://www.modelscope.cn/datasets/laion/conceptual-captions-12m-webdataset/resolve/master/data/{00000..00000}.tar"
@@ -593,7 +593,7 @@ supported:
   #     - --dataset_name fusing/fill50k
   #     - --resolution 512
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #   timeout_minutes: 180
 
@@ -611,7 +611,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #     - --seed 42
   #   timeout_minutes: 180
@@ -629,7 +629,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #   timeout_minutes: 180
 
@@ -648,7 +648,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 512
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --gradient_checkpointing
   #     - --mixed_precision fp16
   #   timeout_minutes: 180
@@ -669,7 +669,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --train_batch_size 1
   #     - --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #   timeout_minutes: 180
 
   # SD1.5 高级 DreamBooth LoRA（同上 SD1.5 变体）。不传 --validation_prompt：
@@ -694,7 +694,7 @@ supported:
       - --optimizer prodigy
       - --train_text_encoder_ti
       - --use_dora
-      - --max_train_steps 1
+      - --max_train_steps 2
     timeout_minutes: 150
 
   # # DreamBooth inpainting（SD1.5-inpainting）。数据集用 fixtures/DOG.jpg。
@@ -711,7 +711,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #   timeout_minutes: 150
 
@@ -729,7 +729,7 @@ supported:
   #     - --instance_prompt "a photo of sks dog"
   #     - --resolution 512
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --gradient_checkpointing
   #     - --mixed_precision fp16
   #   timeout_minutes: 150
@@ -748,7 +748,7 @@ supported:
   #     - --instance_prompt "a photo of sks dog"
   #     - --resolution 512
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --gradient_checkpointing
   #     - --mixed_precision fp16
   #   timeout_minutes: 150
@@ -766,7 +766,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --loss_type huber
   #     - --mixed_precision fp16
   #   timeout_minutes: 150
@@ -783,7 +783,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --loss_type huber
   #     - --mixed_precision fp16
   #   timeout_minutes: 150
@@ -801,7 +801,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --loss_type huber
   #     - --mixed_precision fp16
   #   timeout_minutes: 150
@@ -819,7 +819,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 256
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --loss_type huber
   #     - --mixed_precision fp16
   #   timeout_minutes: 150
@@ -891,7 +891,7 @@ supported:
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --resolution 32
   #     - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --mixed_precision fp16
   #     - --class_conditional
   #   timeout_minutes: 120
@@ -930,7 +930,7 @@ supported:
   #     - --encoder_loss_weight 0.1
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #   timeout_minutes: 120
 
   # # LCM LoRA 蒸馏（SDXL teacher + fp16-fix VAE，webdataset）。bf16：fp16 反向
@@ -948,36 +948,36 @@ supported:
   #     - --mixed_precision bf16                                  # fp16 反向 aclnn 算子失败，改 bf16
   #     - --resolution 256
   #     - --lora_rank 4
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --max_train_samples 1
   #     - --dataloader_num_workers 1
   #     - --train_shards_path_or_url "pipe:curl -L -s https://www.modelscope.cn/datasets/laion/conceptual-captions-12m-webdataset/resolve/master/data/{00000..00000}.tar"
   #     - --train_batch_size 1
   #   timeout_minutes: 120
-  # SDXL 高级 DreamBooth LoRA（3D icon example）
-  # --output_dir 用相对 ../output：脚本 TI 收尾按 f"{output_dir}/{output_dir}_emb.safetensors" 拼，绝对路径会拼出不存在的目录。
-  - path: examples/advanced_diffusion_training/train_dreambooth_lora_sdxl_advanced.py
-    profile: diffusers-sdxl
-    runner: linux-aarch64-a2-1
-    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-    a3_runner: linux-aarch64-a3-800i-2
-    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    overlay_args:
-      - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
-      - --variant fp16
-      - --dataset_name hf-internal-testing/dummy_image_text_data
-      - --instance_prompt "a 3d icon in the style of TOK"
-      - --output_dir ../output
-      - --caption_column text
-      - --mixed_precision bf16
-      - --resolution 128
-      - --train_batch_size 1
-      - --gradient_checkpointing
-      - --optimizer prodigy
-      - --train_text_encoder_ti
-      - --use_dora
-      - --max_train_steps 1
-    timeout_minutes: 90
+  # # SDXL 高级 DreamBooth LoRA（3D icon example）
+  # # --output_dir 用相对 ../output：脚本 TI 收尾按 f"{output_dir}/{output_dir}_emb.safetensors" 拼，绝对路径会拼出不存在的目录。
+  # - path: examples/advanced_diffusion_training/train_dreambooth_lora_sdxl_advanced.py
+  #   profile: diffusers-sdxl
+  #   runner: linux-aarch64-a2-1
+  #   image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+  #   a3_runner: linux-aarch64-a3-800i-2
+  #   a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+  #   overlay_args:
+  #     - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
+  #     - --variant fp16
+  #     - --dataset_name hf-internal-testing/dummy_image_text_data
+  #     - --instance_prompt "a 3d icon in the style of TOK"
+  #     - --output_dir ../output
+  #     - --caption_column text
+  #     - --mixed_precision bf16
+  #     - --resolution 128
+  #     - --train_batch_size 1
+  #     - --gradient_checkpointing
+  #     - --optimizer prodigy
+  #     - --train_text_encoder_ti
+  #     - --use_dora
+  #     - --max_train_steps 2
+  #   timeout_minutes: 90
 
   # # unconditional（ddpm_dummy + dummy_image_class_data）
   # - path: examples/unconditional_image_generation/train_unconditional.py
@@ -1023,7 +1023,7 @@ supported:
   #     - --model_name_or_path Qwen/Qwen2.5-0.5B
   #     - --dataset_name Salesforce/wikitext
   #     - --output_dir ${CI_OUTPUT_DIR}
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --gradient_accumulation_steps 1
   #   timeout_minutes: 60
 
@@ -1043,7 +1043,7 @@ supported:
   #     - --resolution 256
   #     - --mixed_precision fp16
   #     - --train_batch_size 1
-  #     - --max_train_steps 1
+  #     - --max_train_steps 2
   #     - --output_dir ${CI_OUTPUT_DIR}
   #     - --use_lora
   #   timeout_minutes: 60

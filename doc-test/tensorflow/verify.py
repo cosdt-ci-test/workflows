@@ -52,7 +52,7 @@ constraints="$PWD/h5py-constraints.txt"
 printf '%s\n' 'Cython<3' 'numpy~=1.19.2' > "$constraints"
 if ! pip3 install h5py==3.1.0 -c "$constraints" --build-constraint "$constraints"; then
     echo "pip3 install h5py==3.1.0 failed. Trying the documented source build."
-    curl -fL --retry 3 -o h5py-3.1.0.zip https://github.com/h5py/h5py/archive/refs/tags/3.1.0.zip
+    curl -fL --retry 3 -o h5py-3.1.0.zip "$GITHUB_MIRROR/h5py/h5py/archive/refs/tags/3.1.0.zip"
     unzip h5py-3.1.0.zip
     cd h5py-3.1.0
     python3 setup.py build
@@ -77,10 +77,13 @@ curl -fL --retry 3 -o bazel https://releases.bazel.build/3.7.2/release/bazel-3.7
 echo "6ebd9eccbcb8f63c92a324c0c86cec11963aa9dcb914dd4718f592fdfeda9823  bazel" | sha256sum -c -
 chmod +x bazel
 ./bazel --version
+# Bazel 3.7.2 checks these --distdir archives against the hashes pinned by TensorFlow and gRPC.
+curl -fL --retry 3 -O "$GITHUB_MIRROR/tensorflow/runtime/archive/b570a1921c9e55ac53c8972bd2bfd37cd0eb510d.tar.gz"
+curl -fL --retry 3 -O "$GITHUB_MIRROR/bazelbuild/rules_go/releases/download/0.18.5/rules_go-0.18.5.tar.gz"
 """
 
 SOURCE = r"""
-git clone --depth 1 --branch v2.6.5 https://github.com/tensorflow/tensorflow.git tf-src
+git clone --depth 1 --branch v2.6.5 "$GITHUB_MIRROR/tensorflow/tensorflow.git" tf-src
 cd tf-src
 git rev-parse HEAD | tee "$POD_LOG_DIR/sources.log"
 """
@@ -126,7 +129,7 @@ cd tf-src
 bazel --output_user_root="$HOME/bazel" \
     --host_jvm_args=-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts \
     --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit \
-    build --config=opt --jobs=16 \
+    build --config=opt --jobs=16 --distdir="$HOME/tools" \
     --action_env=LD_LIBRARY_PATH --cxxopt=-D_GLIBCXX_USE_CXX11_ABI=0 \
     //tensorflow/tools/pip_package:build_pip_package
 bazel-bin/tensorflow/tools/pip_package/build_pip_package "$dist"
@@ -193,7 +196,8 @@ def main():
     try:
         if not device.isdigit() or os.environ.get("ALLOCATED_NPU_COUNT") != "1":
             raise SystemExit(f"Expected one assigned NPU, got {device!r}")
-        env = dict(os.environ, TFPLUGIN_INSTALL_PATH=str(WORK / "tfplugin"),
+        env = dict(os.environ, GITHUB_MIRROR="https://gh-proxy.test.osinfra.cn/https://github.com",
+                   TFPLUGIN_INSTALL_PATH=str(WORK / "tfplugin"),
                    POD_LOG_DIR=str(LOG_DIR), TF_ADAPTER_RELEASE=RELEASE)
         for name, filename, script, timeout in STEPS:
             print(f"Running {name} ({filename})", flush=True)

@@ -18,7 +18,8 @@ trap 'printf "Failed command: %s\n" "$BASH_COMMAND" >&2' ERR
 PREPARE = r"""
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    build-essential ca-certificates ca-certificates-java curl git pkg-config zip unzip zlib1g-dev
+    build-essential ca-certificates ca-certificates-java curl git pkg-config zip unzip zlib1g-dev \
+    libgmp-dev libmpfr-dev libmpc-dev xz-utils
 export UV_PYTHON_INSTALL_DIR="$PWD/python"
 python3 -m pip install uv
 uv venv --python 3.9 --seed --default-index "$PIP_INDEX_URL" "$PWD/env"
@@ -60,19 +61,25 @@ if ! pip3 install h5py==3.1.0 -c "$constraints" --build-constraint "$constraints
 fi
 """
 
-# Use the signed Ubuntu release packages without changing the image's apt sources
-# or system compiler. TensorFlow v2.6.5 specifies Bazel 3.7.2 in .bazelversion.
+# The ARM64 guide requires GCC 7.3.0. Install GNU's release alongside the system compiler.
+GCC = r"""
+curl -fL --retry 3 -O https://gcc.gnu.org/pub/gcc/releases/gcc-7.3.0/gcc-7.3.0.tar.xz
+echo "ad41a7e4584e40e92cdf860bc0288500fbaf5dfb7e8c3fcabe9eba809c87bcfa85b46c19c19921b0cdf6d05483faede8287bb9ea120c0d1559449a70e602c8d4  gcc-7.3.0.tar.xz" | sha512sum -c -
+tar --no-same-owner -xf gcc-7.3.0.tar.xz
+mkdir gcc-build
+cd gcc-build
+# GCC 7's optional sanitizer runtime requires sys/ustat.h, absent from Ubuntu 22.04.
+../gcc-7.3.0/configure --prefix=/usr/local/gcc-7.3.0 --enable-languages=c,c++ \
+    --with-system-zlib --disable-multilib --disable-bootstrap --disable-libsanitizer
+make -s -j16
+make -s install
+/usr/local/gcc-7.3.0/bin/g++ --version
+"""
+
+# TensorFlow v2.6.5 specifies Bazel 3.7.2 in .bazelversion.
 TOOLS = r"""
-mkdir -p tools/lists/partial
+mkdir -p tools
 cd tools
-echo 'deb [arch=arm64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://repo.huaweicloud.com/ubuntu-ports/ bionic main' > bionic.list
-opts=(-o Dir::Etc::sourcelist="$PWD/bionic.list" -o Dir::Etc::sourceparts=-
-      -o Dir::State::lists="$PWD/lists" -o Dir::Cache="$PWD/cache")
-apt-get "${opts[@]}" update
-apt-get "${opts[@]}" download gcc-7 cpp-7 g++-7 libgcc-7-dev libstdc++-7-dev libisl19
-for pkg in *.deb; do dpkg-deb -x "$pkg" .; done
-./usr/bin/gcc-7 --version
-test "$(./usr/bin/gcc-7 -dumpfullversion)" = 7.3.0
 curl -fL --retry 3 -o bazel https://releases.bazel.build/3.7.2/release/bazel-3.7.2-linux-arm64
 echo "6ebd9eccbcb8f63c92a324c0c86cec11963aa9dcb914dd4718f592fdfeda9823  bazel" | sha256sum -c -
 chmod +x bazel
@@ -116,9 +123,8 @@ grep -F "file://$archive" tensorflow/workspace2.bzl
 
 BUILD = r"""
 export HOME="$PWD"
-export PATH="$PWD/tools:$PATH"
-export CC="$PWD/tools/usr/bin/gcc-7" CXX="$PWD/tools/usr/bin/g++-7"
-export LD_LIBRARY_PATH="$PWD/tools/usr/lib/aarch64-linux-gnu:$LD_LIBRARY_PATH"
+export PATH="/usr/local/gcc-7.3.0/bin:$PWD/tools:$PATH"
+export CC=/usr/local/gcc-7.3.0/bin/gcc CXX=/usr/local/gcc-7.3.0/bin/g++
 export PYTHON_BIN_PATH="$PWD/env/bin/python3"
 export PYTHON_LIB_PATH="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 export TF_NEED_CUDA=0 TF_NEED_ROCM=0
@@ -171,7 +177,8 @@ STEPS = (
     ("准备 Python 3.9 环境", "prepare.log", PREPARE, 600),
     ("编译安装 HDF5 1.10.5", "hdf5.log", HDF5, 900),
     ("安装 h5py 3.1.0", "h5py.log", ENV + H5PY, 900),
-    ("准备 GCC 7.3.0 和 Bazel 3.7.2", "tools.log", TOOLS, 600),
+    ("编译安装 GNU GCC 7.3.0", "gcc.log", GCC, 3600),
+    ("准备 Bazel 3.7.2 和构建依赖", "tools.log", TOOLS, 600),
     ("获取 TensorFlow v2.6.5 源码", "source.log", SOURCE, 900),
     ("按安装文档处理 nsync 1.22.0", "nsync.log", NSYNC, 300),
     ("编译 TensorFlow ARM64 wheel", "build.log", ENV + BUILD, 14400),

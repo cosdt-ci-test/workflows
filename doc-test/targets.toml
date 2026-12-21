@@ -23,7 +23,7 @@ docs = [
 image = "swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12"
 runner = "linux-aarch64-a3-800i-2"
 visible_cards = 1
-timeout = 360
+timeout = 420
 docs = [
   "https://gitcode.com/cann/tensorflow/blob/master/docs/zh/tfadapter_2/installation/tensorflow-2-6-5_install.md",
   "https://gitcode.com/cann/tensorflow/blob/master/docs/zh/tfadapter_2/installation/tfadapter_install.md",

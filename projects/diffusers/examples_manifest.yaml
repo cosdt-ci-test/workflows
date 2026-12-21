@@ -189,6 +189,8 @@ supported:
   #     - --max_train_steps 1
   #   timeout_minutes: 240
 
+  # T2I-Adapter SDXL（fill10）。fp32：--mixed_precision 下预计算 prompt embeddings
+  # 经 datasets/Arrow 落盘为 float32，训练循环不 cast → SDPA dtype 冲突。
   - path: examples/t2i_adapter/train_t2i_adapter_sdxl.py
     profile: diffusers-t2i-adapter
     runner: linux-aarch64-a2-1
@@ -204,7 +206,6 @@ supported:
       - --train_batch_size 1
       - --gradient_accumulation_steps 1
       - --max_train_steps 1
-      - --mixed_precision fp16
   #     # 验证阶段--validation_*会走cuda
     timeout_minutes: 240
 

@@ -292,20 +292,49 @@ if "sd15" in WANT:
 
 # SDXL base（SDXL 条目都传 --variant fp16）：只取 fp16 权重 + 配置，
 # 跳过 fp32 重复与顶层单文件 checkpoint（~16GB）。
+# ModelScope 大文件在 A2 节点经代理偶发校验失败/缺失：校验 4 个 fp16 权重
+# 存在且可读；不满足则回退导出 HF id，让运行步走 hf-mirror（A2 节点有缓存）。
 if "sdxl" in WANT:
-    snapshot(
-        "SDXL_MODEL_PATH",
-        "AI-ModelScope/stable-diffusion-xl-base-1.0",
-        allow_file_pattern=[
-            "model_index.json",
-            "scheduler/*",
-            "tokenizer/*", "tokenizer_2/*",
-            "text_encoder/config.json", "text_encoder/model.fp16.safetensors",
-            "text_encoder_2/config.json", "text_encoder_2/model.fp16.safetensors",
-            "unet/config.json", "unet/diffusion_pytorch_model.fp16.safetensors",
-            "vae/config.json", "vae/diffusion_pytorch_model.fp16.safetensors",
-        ],
-    )
+    sx_required = [
+        "model_index.json",
+        "text_encoder/model.fp16.safetensors",
+        "text_encoder_2/model.fp16.safetensors",
+        "unet/diffusion_pytorch_model.fp16.safetensors",
+        "vae/diffusion_pytorch_model.fp16.safetensors",
+    ]
+    sx_ok = False
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            sx_local = Path(
+                snapshot_download(
+                    "AI-ModelScope/stable-diffusion-xl-base-1.0",
+                    cache_dir=str(MODEL_CACHE),
+                    allow_file_pattern=[
+                        "model_index.json",
+                        "scheduler/*",
+                        "tokenizer/*", "tokenizer_2/*",
+                        "text_encoder/config.json", "text_encoder/model.fp16.safetensors",
+                        "text_encoder_2/config.json", "text_encoder_2/model.fp16.safetensors",
+                        "unet/config.json", "unet/diffusion_pytorch_model.fp16.safetensors",
+                        "vae/config.json", "vae/diffusion_pytorch_model.fp16.safetensors",
+                    ],
+                )
+            )
+            missing = [p for p in sx_required if not (sx_local / p).is_file()]
+            bad = corrupt_weights(sx_local)
+            for path in bad:
+                path.unlink()
+            if missing or bad:
+                raise RuntimeError(f"missing={missing} corrupt={len(bad)}")
+            export("SDXL_MODEL_PATH", str(sx_local))
+            sx_ok = True
+            break
+        except Exception as exc:  # noqa: BLE001
+            print(f"retry {attempt}/{DOWNLOAD_ATTEMPTS} SDXL: {type(exc).__name__}: {exc}", flush=True)
+    if not sx_ok:
+        print("SDXL pre-download unusable; SDXL_MODEL_PATH falls back to the HF hub id", flush=True)
+        export("SDXL_MODEL_PATH", "stabilityai/stable-diffusion-xl-base-1.0")
+
 
 # SD 1.5 inpainting (9-channel unet: 4 latent + 4 masked-latent + 1 mask).
 # Only entries that train an inpainting unet need it. Same component-only
@@ -726,6 +755,31 @@ with open(os.environ["GITHUB_ENV"], "a") as fh:
 print(f"prepared {num_samples}-sample sana fixture parquet at {path}", flush=True)
 PY
 }
+
+# llada2: pre-warm the datasets cache for Salesforce/wikitext (wikitext-2-raw-v1).
+# The run step then loads from cache even if a live hub lookup fails transiently
+# (datasets would otherwise fall back to an older cached config name and abort).
+setup_diffusers_llada2() {
+  python3 - <<'PY'
+import time
+
+from datasets import load_dataset
+
+last = None
+for attempt in range(1, 4):
+    try:
+        load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1")
+        print("llada2: Salesforce/wikitext wikitext-2-raw-v1 cached", flush=True)
+        break
+    except Exception as exc:  # noqa: BLE001
+        last = exc
+        print(f"retry {attempt}/3 Salesforce/wikitext: {type(exc).__name__}: {exc}", flush=True)
+        time.sleep(5)
+else:
+    print(f"llada2 pre-warm failed (run step may still resolve from hub): {last}", flush=True)
+PY
+}
+
 
 setup_diffusers_multi_subject_inpaint() {
   # multi_subject_dreambooth_inpainting 的 Dataset 用 load_dataset(path) 读本地

@@ -18,7 +18,7 @@ trap 'printf "Failed command: %s\n" "$BASH_COMMAND" >&2' ERR
 PREPARE = r"""
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    build-essential ca-certificates curl git pkg-config zip unzip zlib1g-dev
+    build-essential ca-certificates ca-certificates-java curl git pkg-config zip unzip zlib1g-dev
 export UV_PYTHON_INSTALL_DIR="$PWD/python"
 python3 -m pip install uv
 uv venv --python 3.9 --seed --default-index "$PIP_INDEX_URL" "$PWD/env"
@@ -122,7 +122,11 @@ export TF_NEED_CUDA=0 TF_NEED_ROCM=0
 dist="$PWD/dist"
 cd tf-src
 ./configure </dev/null
-bazel --output_user_root="$HOME/bazel" build --config=opt --jobs=16 \
+# Use the container's CA certificates for downloads by Bazel's embedded JVM.
+bazel --output_user_root="$HOME/bazel" \
+    --host_jvm_args=-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts \
+    --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit \
+    build --config=opt --jobs=16 \
     --action_env=LD_LIBRARY_PATH --cxxopt=-D_GLIBCXX_USE_CXX11_ABI=0 \
     //tensorflow/tools/pip_package:build_pip_package
 bazel-bin/tensorflow/tools/pip_package/build_pip_package "$dist"

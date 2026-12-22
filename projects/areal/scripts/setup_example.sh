@@ -153,13 +153,19 @@ uv pip install --no-deps -e "$TARGET_ROOT" --system
 #     check_ascend_device_type):
 #       * A2: PyPI wheel (built for ascend910b1) with --no-deps: its
 #         pins would re-resolve the frozen image stack (torch 2.9.0 /
-#         torch_npu 2.9.0 / triton-ascend 3.2.0, upstream matrix CANN
-#         8.5.1) while the image has torch 2.10.0 / torch_npu
-#         2.10.0.post2 / triton-ascend 3.2.2 on CANN 9.0.1;
+#         torch_npu 2.9.0, upstream matrix CANN 8.5.1) while the image
+#         has torch 2.10.0 / torch_npu 2.10.0.post2 on CANN 9.0.1;
 #       * A3: same 0.19.1rc1 from SOURCE with SOC_VERSION=ascend910_9391
-#         + catlass submodule + custom kernels (COMPILE_CUSTOM_KERNELS=1),
-#         using the image's CANN env (same build the image used for its
-#         own 0.23.0 A3 stack).
+#         + catlass submodule + custom kernels (COMPILE_CUSTOM_KERNELS=1).
+#         Do NOT source ascend-toolkit/nnal set_env or touch
+#         LD_LIBRARY_PATH here: that breaks `import torch_npu` in the
+#         cmake torch probe (libruntime_common.so undefined symbol
+#         ErrorManager::ATCReportErrMessage). The image ENV already has
+#         the CANN env configured;
+#   - triton-ascend pinned to 3.2.0 (0.19.1rc1 requirements): the image's
+#     3.2.2 renamed triton/language/extra/ascend -> extra/cann, while
+#     0.19.1rc1 still does triton.language.extra.ascend.libdevice.pow
+#     (worker/v2/sample/penalties.py:24) -> AttributeError at vllm init.
 # Applies to ALL profiles: fsdp-only entries (gsm8k_sft) double as
 # the control that the swap does not disturb the vllm-free path.
 # TODO(vllm-0.23): drop this block once upstream ships a v2.x NPU
@@ -168,6 +174,7 @@ uv pip install --no-deps -e "$TARGET_ROOT" --system
 VLLM_SRC="$GITHUB_WORKSPACE/vllm-0.19.1-src"
 shallow_clone https://github.com/vllm-project/vllm.git v0.19.1 "$VLLM_SRC"
 pip_aliyun "setuptools-rust>=1.9.0" "setuptools-scm>=8.0"
+pip_aliyun --no-deps triton-ascend==3.2.0
 VLLM_TARGET_DEVICE=empty uv pip install --system --no-deps --no-build-isolation \
   -e "$VLLM_SRC"
 
@@ -178,18 +185,8 @@ if (( SOC_NUM >= 250 && SOC_NUM <= 255 )); then
   VLLM_ASCEND_SRC="$GITHUB_WORKSPACE/vllm-ascend-0.19.1rc1-src"
   shallow_clone https://github.com/vllm-project/vllm-ascend.git v0.19.1rc1 "$VLLM_ASCEND_SRC"
   ( cd "$VLLM_ASCEND_SRC" && git submodule update --init --recursive )
-  (
-    set +u
-    if [[ -f /usr/local/Ascend/ascend-toolkit/set_env.sh ]]; then
-      . /usr/local/Ascend/ascend-toolkit/set_env.sh
-    fi
-    if [[ -f /usr/local/Ascend/nnal/atb/set_env.sh ]]; then
-      . /usr/local/Ascend/nnal/atb/set_env.sh
-    fi
-    export LD_LIBRARY_PATH="/usr/local/Ascend/cann-9.0.1/aarch64-linux/devlib/linux/aarch64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    export SOC_VERSION=ascend910_9391 COMPILE_CUSTOM_KERNELS=1
+  SOC_VERSION=ascend910_9391 COMPILE_CUSTOM_KERNELS=1 \
     uv pip install --system --no-build-isolation --no-deps -e "$VLLM_ASCEND_SRC"
-  )
 else
   # A2 (Atlas 910B): PyPI 0.19.1rc1 wheel is built for ascend910b1.
   pip_aliyun --no-deps vllm-ascend==0.19.1rc1

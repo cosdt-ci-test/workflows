@@ -124,6 +124,7 @@ grep -F "file://$archive" tensorflow/workspace2.bzl
 BUILD = r"""
 export HOME="$PWD"
 export PATH="/usr/local/gcc-7.3.0/bin:$PWD/tools:$PATH"
+export LD_LIBRARY_PATH="/usr/local/gcc-7.3.0/lib64:$LD_LIBRARY_PATH"
 export CC=/usr/local/gcc-7.3.0/bin/gcc CXX=/usr/local/gcc-7.3.0/bin/g++
 export PYTHON_BIN_PATH="$PWD/env/bin/python3"
 export PYTHON_LIB_PATH="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
@@ -135,7 +136,7 @@ cd tf-src
 bazel --output_user_root="$HOME/bazel" \
     --host_jvm_args=-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts \
     --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit \
-    build --config=opt --jobs=16 --distdir="$HOME/tools" \
+    build --config=opt --jobs=16 --distdir="$HOME/tools" --verbose_failures \
     --action_env=LD_LIBRARY_PATH --cxxopt=-D_GLIBCXX_USE_CXX11_ABI=0 \
     //tensorflow/tools/pip_package:build_pip_package
 bazel-bin/tensorflow/tools/pip_package/build_pip_package "$dist"

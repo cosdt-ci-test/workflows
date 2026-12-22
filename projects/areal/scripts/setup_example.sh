@@ -47,7 +47,7 @@ case "$PROFILE" in
   areal-math-grpo) MODEL_ID="Qwen/Qwen2.5-1.5B-Instruct" ;;
   areal-math-sft) MODEL_ID="Qwen/Qwen3-1.7B" ;;
   # swe/train_sft.py: dataset path must contain an "swe" token to route
-  # into the SWE pipeline (fixture swe_sft_pairs.jsonl via FIXTURE_DIR).
+  # into the SWE pipeline (fixture swe_sft_trajectories.jsonl via FIXTURE_DIR).
   areal-swe-sft) MODEL_ID="Qwen/Qwen3-1.7B" ;;
   areal-math-aime) MODEL_ID="Qwen/Qwen2.5-1.5B-Instruct"; AIME_PREP=1 ;;
   areal-math-boba) MODEL_ID="deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"; BOBA_PREP=1 ;;

@@ -21,8 +21,9 @@ scan:
 #   processor warmup + tokenizer 深拷贝）在慢机上会超，RL 条目统一
 #   +rollout.setup_timeout=1800 兜底。
 supported:
-  # SWE 轨迹 SFT（纯本地，无 rollout/沙箱；数据用 fixture 的 pair-format JSONL，
-  # 路径含 swe token 自动路由进 SWE 管线；配置复用 gsm8k_sft.yaml + swe 覆盖）
+  # SWE 轨迹 SFT（纯本地，无 rollout/沙箱；fixture 为轨迹格式 JSONL，含 tool_calls /
+  # thinking / is_error 段；路径含 swe token 自动路由进 SWE 管线；swe.* 走默认：
+  # 轨迹拆分 + filter_errors，配置复用 gsm8k_sft.yaml）
   - path: examples/swe/train_sft.py
     profile: areal-swe-sft
     runner: linux-aarch64-a2-2
@@ -38,12 +39,11 @@ supported:
       - actor.path=${AREAL_MODEL_PATH}
       - experiment_name=swe-sft-smoke
       - train_dataset.batch_size=2
-      - train_dataset.path=${FIXTURE_DIR}/swe_sft_pairs.jsonl
+      - train_dataset.path=${FIXTURE_DIR}/swe_sft_trajectories.jsonl
       - valid_dataset.batch_size=2
-      - valid_dataset.path=${FIXTURE_DIR}/swe_sft_pairs.jsonl
-      - +swe.pre_split=true
+      - valid_dataset.path=${FIXTURE_DIR}/swe_sft_trajectories.jsonl
       - +swe.dump_samples=0
-      - +total_train_steps=1
+      - +total_train_steps=2
       - +train_dataset.setup_timeout=600
       - +valid_dataset.setup_timeout=600
     timeout_minutes: 90
@@ -158,7 +158,7 @@ supported:
       - valid_dataset.batch_size=4
       - +train_dataset.setup_timeout=600
       - +valid_dataset.setup_timeout=600
-      - +total_train_steps=1
+      - +total_train_steps=2
     timeout_minutes: 150
   # BoBa GRPO（本地 jsonl，setup 预下载到 AREAL_BOBA_DATA）
   # - path: examples/math/boba_grpo.py
@@ -459,7 +459,8 @@ supported:
   #   timeout_minutes: 150
   # 在线推理服务（rollout-only）：online_rollout.py 起 gateway 后等外部流量；
   # run_example.sh 用直接 HTTP 造流量（start_session→chat/completions→set_reward
-  # →refresh），收满 batch_size 轨迹即打印 Rollout complete 退出。
+  # →refresh），run_example.sh 造 2 轮流量（batch_size=2），收满 2 条轨迹即打印
+  # Rollout complete 退出。
   - path: examples/experimental/inference_service/online_rollout.py
     profile: areal-online-rollout
     runner: linux-aarch64-a2-1
@@ -472,7 +473,7 @@ supported:
       - rollout.backend=vllm:d1p1t1
       - actor.backend=fsdp:d1p1t1
       - actor.path=${AREAL_MODEL_PATH}
-      - train_dataset.batch_size=1
+      - train_dataset.batch_size=2
       - vllm.gpu_memory_utilization=0.25
       - vllm.max_model_len=16384
       - gconfig.max_new_tokens=256

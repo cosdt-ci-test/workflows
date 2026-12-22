@@ -496,7 +496,8 @@ PY
     # supply that traffic ourselves over HTTP (start_session ->
     # chat/completions -> set_reward -> refresh) - pure client calls, no
     # source patch - until it has collected batch_size trajectories and
-    # prints "Rollout complete". (batch_size is pinned to 1 via the overlay.)
+    # prints "Rollout complete". (train_dataset.batch_size is pinned to 2 via
+    # the overlay, so the loop below drives 2 session rounds = 2 trajectories.)
     ROLLOUT_LOG="$PWD/online_rollout.log"
     OR_ADMIN_KEY="sk-test123456"
 
@@ -515,27 +516,31 @@ PY
 
     # v2 session shape: request {"task_id","group_size"}; response
     # {"group_id","sessions":[{"session_id","session_api_key"}]}.
-    SESS_KEY=""
-    for attempt in $(seq 1 24); do
-      BODY=$(http_post "$GW" rl/start_session "$OR_ADMIN_KEY" '{"task_id":"ci-online-rollout","group_size":1}' 60)
-      SESS_KEY=$(printf '%s' "$BODY" | json_pick '["sessions"][0]["session_api_key"]')
-      [[ -n "$SESS_KEY" ]] && break
-      echo "[session attempt $attempt] no session yet"
-      sleep 5
+    # 2 rounds -> 2 trajectories (train_dataset.batch_size=2 in the overlay).
+    for round in 1 2; do
+      echo "=== session round $round ==="
+      SESS_KEY=""
+      for attempt in $(seq 1 24); do
+        BODY=$(http_post "$GW" rl/start_session "$OR_ADMIN_KEY" "{\"task_id\":\"ci-online-rollout-${round}\",\"group_size\":1}" 60)
+        SESS_KEY=$(printf '%s' "$BODY" | json_pick '["sessions"][0]["session_api_key"]')
+        [[ -n "$SESS_KEY" ]] && break
+        echo "[session attempt $attempt] no session yet"
+        sleep 5
+      done
+      [[ -n "$SESS_KEY" ]] || { echo "start_session never returned a key"; tail -n 40 "$ROLLOUT_LOG"; exit 1; }
+      echo "session: $SESS_KEY"
+
+      CHAT_BODY='{"model":"default","messages":[{"role":"user","content":"What is 12 * 15 + 3?"}],"max_tokens":256}'
+      CHAT=$(http_post "$GW" chat/completions "$SESS_KEY" "$CHAT_BODY" 600)
+      [[ -n "$CHAT" ]] || { echo "chat/completions failed"; tail -n 40 "$ROLLOUT_LOG"; exit 1; }
+      echo "chat completion: $(printf '%s' "$CHAT" | cut -c1-160)"
+
+      # Marking the reward makes the data proxy report the trajectory ready; the
+      # online workflow then picks it up and exports it (no v1-style refresh).
+      REWARD=$(http_post "$GW" rl/set_reward "$SESS_KEY" '{"interaction_id":null,"reward":1.0}' 60)
+      [[ -n "$REWARD" ]] || { echo "set_reward failed"; tail -n 40 "$ROLLOUT_LOG"; exit 1; }
+      echo "reward applied: $REWARD"
     done
-    [[ -n "$SESS_KEY" ]] || { echo "start_session never returned a key"; tail -n 40 "$ROLLOUT_LOG"; exit 1; }
-    echo "session: $SESS_KEY"
-
-    CHAT_BODY='{"model":"default","messages":[{"role":"user","content":"What is 12 * 15 + 3?"}],"max_tokens":256}'
-    CHAT=$(http_post "$GW" chat/completions "$SESS_KEY" "$CHAT_BODY" 600)
-    [[ -n "$CHAT" ]] || { echo "chat/completions failed"; tail -n 40 "$ROLLOUT_LOG"; exit 1; }
-    echo "chat completion: $(printf '%s' "$CHAT" | cut -c1-160)"
-
-    # Marking the reward makes the data proxy report the trajectory ready; the
-    # online workflow then picks it up and exports it (no v1-style refresh).
-    REWARD=$(http_post "$GW" rl/set_reward "$SESS_KEY" '{"interaction_id":null,"reward":1.0}' 60)
-    [[ -n "$REWARD" ]] || { echo "set_reward failed"; tail -n 40 "$ROLLOUT_LOG"; exit 1; }
-    echo "reward applied: $REWARD"
 
     # online_rollout.py should now print "Rollout complete" and exit 0.
     wait_bounded "$ROLLOUT_PID" 600 "$ROLLOUT_LOG" 'Rollout complete'

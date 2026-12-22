@@ -130,6 +130,8 @@ export LD_LIBRARY_PATH="/usr/local/gcc-10.2.1/lib64:$LD_LIBRARY_PATH"
 export CC=/usr/local/gcc-10.2.1/bin/gcc CXX=/usr/local/gcc-10.2.1/bin/g++
 export PYTHON_BIN_PATH="$PWD/env/bin/python3"
 export PYTHON_LIB_PATH="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+# Bazel imports keras_preprocessing when generating the Keras Python API.
+"$PYTHON_BIN_PATH" -m pip install keras-preprocessing==1.1.2
 export TF_NEED_CUDA=0 TF_NEED_ROCM=0
 dist="$PWD/dist"
 cd tf-src

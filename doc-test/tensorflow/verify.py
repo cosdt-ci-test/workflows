@@ -19,7 +19,7 @@ PREPARE = r"""
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     build-essential ca-certificates ca-certificates-java curl git pkg-config zip unzip zlib1g-dev \
-    libgmp-dev libmpfr-dev libmpc-dev xz-utils
+    libgmp-dev libmpfr-dev libmpc-dev xz-utils flex
 export UV_PYTHON_INSTALL_DIR="$PWD/python"
 python3 -m pip install uv
 uv venv --python 3.9 --seed --default-index "$PIP_INDEX_URL" "$PWD/env"
@@ -61,19 +61,20 @@ if ! pip3 install h5py==3.1.0 -c "$constraints" --build-constraint "$constraints
 fi
 """
 
-# The ARM64 guide requires GCC 7.3.0. Install GNU's release alongside the system compiler.
+# Test the GCC 10.2.1 snapshot behind the wheel's Red Hat 10.2.1-11 compiler.
+# Keep the original build flags. This snapshot needs flex to generate gengtype-lex.c.
 GCC = r"""
-curl -fL --retry 3 -O https://repo.huaweicloud.com/gnu/gcc/gcc-7.3.0/gcc-7.3.0.tar.xz
-echo "ad41a7e4584e40e92cdf860bc0288500fbaf5dfb7e8c3fcabe9eba809c87bcfa85b46c19c19921b0cdf6d05483faede8287bb9ea120c0d1559449a70e602c8d4  gcc-7.3.0.tar.xz" | sha512sum -c -
-tar --no-same-owner -xf gcc-7.3.0.tar.xz
+curl -fL --retry 3 -o gcc-10.2.1-20210130.tar.xz \
+    https://git.centos.org/sources/devtoolset-10-gcc/c7/e979e18ac6aa7ea338d442e4ab01db4051dd1d0f
+echo "e7226446919337644b6e29db215872a959b05fde73ffc18935e73fd162716cc0c43d8b40a0fa3b9a072ba421d4725f90bd793f51670490603f7c217fb1c92cd4  gcc-10.2.1-20210130.tar.xz" | sha512sum -c -
+tar --no-same-owner -xf gcc-10.2.1-20210130.tar.xz
 mkdir gcc-build
 cd gcc-build
-# GCC 7's optional sanitizer runtime requires sys/ustat.h, absent from Ubuntu 22.04.
-../gcc-7.3.0/configure --prefix=/usr/local/gcc-7.3.0 --enable-languages=c,c++ \
+../gcc-10.2.1-20210130/configure --prefix=/usr/local/gcc-10.2.1 --enable-languages=c,c++ \
     --with-system-zlib --disable-multilib --disable-bootstrap --disable-libsanitizer
 make -s -j16
 make -s install
-/usr/local/gcc-7.3.0/bin/g++ --version
+/usr/local/gcc-10.2.1/bin/g++ --version
 """
 
 # TensorFlow v2.6.5 specifies Bazel 3.7.2 in .bazelversion.
@@ -123,9 +124,9 @@ grep -F "file://$archive" tensorflow/workspace2.bzl
 
 BUILD = r"""
 export HOME="$PWD"
-export PATH="/usr/local/gcc-7.3.0/bin:$PWD/tools:$PATH"
-export LD_LIBRARY_PATH="/usr/local/gcc-7.3.0/lib64:$LD_LIBRARY_PATH"
-export CC=/usr/local/gcc-7.3.0/bin/gcc CXX=/usr/local/gcc-7.3.0/bin/g++
+export PATH="/usr/local/gcc-10.2.1/bin:$PWD/tools:$PATH"
+export LD_LIBRARY_PATH="/usr/local/gcc-10.2.1/lib64:$LD_LIBRARY_PATH"
+export CC=/usr/local/gcc-10.2.1/bin/gcc CXX=/usr/local/gcc-10.2.1/bin/g++
 export PYTHON_BIN_PATH="$PWD/env/bin/python3"
 export PYTHON_LIB_PATH="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 export TF_NEED_CUDA=0 TF_NEED_ROCM=0
@@ -178,7 +179,7 @@ STEPS = (
     ("准备 Python 3.9 环境", "prepare.log", PREPARE, 600),
     ("编译安装 HDF5 1.10.5", "hdf5.log", HDF5, 900),
     ("安装 h5py 3.1.0", "h5py.log", ENV + H5PY, 900),
-    ("编译安装 GNU GCC 7.3.0", "gcc.log", GCC, 3600),
+    ("编译安装 GNU GCC 10.2.1", "gcc.log", GCC, 3600),
     ("准备 Bazel 3.7.2 和构建依赖", "tools.log", TOOLS, 600),
     ("获取 TensorFlow v2.6.5 源码", "source.log", SOURCE, 900),
     ("按安装文档处理 nsync 1.22.0", "nsync.log", NSYNC, 300),

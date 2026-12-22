@@ -19,7 +19,7 @@ PREPARE = r"""
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     build-essential ca-certificates ca-certificates-java curl git pkg-config zip unzip zlib1g-dev \
-    libgmp-dev libmpfr-dev libmpc-dev xz-utils flex
+    libgmp-dev libmpfr-dev libmpc-dev xz-utils flex libarchive-tools
 export UV_PYTHON_INSTALL_DIR="$PWD/python"
 python3 -m pip install uv
 uv venv --python 3.9 --seed --default-index "$PIP_INDEX_URL" "$PWD/env"
@@ -64,8 +64,9 @@ fi
 # Test the GCC 10.2.1 snapshot behind the wheel's Red Hat 10.2.1-11 compiler.
 # Keep the original build flags. This snapshot needs flex to generate gengtype-lex.c.
 GCC = r"""
-curl -fL --retry 3 -o gcc-10.2.1-20210130.tar.xz \
-    https://git.centos.org/sources/devtoolset-10-gcc/c7/e979e18ac6aa7ea338d442e4ab01db4051dd1d0f
+curl -fL --retry 3 -o gcc.src.rpm \
+    https://repo.huaweicloud.com/centos-vault/7.9.2009/sclo/Source/rh/devtoolset-10-gcc-10.2.1-11.2.el7.src.rpm
+bsdtar -xf gcc.src.rpm gcc-10.2.1-20210130.tar.xz
 echo "e7226446919337644b6e29db215872a959b05fde73ffc18935e73fd162716cc0c43d8b40a0fa3b9a072ba421d4725f90bd793f51670490603f7c217fb1c92cd4  gcc-10.2.1-20210130.tar.xz" | sha512sum -c -
 tar --no-same-owner -xf gcc-10.2.1-20210130.tar.xz
 mkdir gcc-build

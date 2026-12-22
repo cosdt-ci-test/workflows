@@ -9,7 +9,7 @@ scan:
 # 解析）。supported 配方用专用镜像 ghcr.1ms.run/hwvanici/areal_npu:v1.0.5-a2；
 # A3 腿用成对的 a3_runner / a3_image（v1.0.5-a3，源用南大镜像 ghcr.nju.edu.cn，
 # 1ms.run 的 blob 重定向到 ghcr-cf.mrs.1ms.run 过慢易断；runner 与 A2 同卡数）。
-# 镜像内的 vllm 栈由 setup_example.sh §1b 换装 0.22.1 线以匹配 v2.x 代码布局。
+# 镜像内的 vllm 栈由 setup_example.sh §1b 换装上游钉的 vllm 0.19.1 线（vllm-ascend 0.19.1rc1）。
 # 通用配方：
 # - 双卡 colocate：rollout vllm:d1p1t2 + actor fsdp:d2p1t1；offload 解
 #   optimizer-state OOM，disk 权重同步解共卡 xccl 建不起 HCCL 组（EI0015）。

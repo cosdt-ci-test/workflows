@@ -5,8 +5,8 @@
 # CI base image is ghcr.io/hwvanici/areal_npu, which already has the full stack:
 # CANN, torch, vLLM-Ascend, Megatron, MindSpeed, huggingface_hub etc.
 # We should NOT reinstall these; just install the target AReaL source and assets.
-# Exception (section 1b): the vllm/vllm-ascend pair is swapped to the 0.22.1
-# line to match the guarded v2.x code's vllm layout.
+# Exception (section 1b): the vllm/vllm-ascend pair is swapped to the 0.19.1
+# line (upstream v2.1.2's vllm pin) to match the guarded v2.x code's vllm layout.
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
@@ -126,7 +126,7 @@ command -v uv >/dev/null 2>&1 || pip install -q uv
 uv pip install --no-deps -e "$TARGET_ROOT" --system
 
 # -------------------------------------------------------
-# 1b. vLLM stack: swap the image's 0.23 line for 0.22.1.
+# 1b. vLLM stack: swap the image's 0.23 line for 0.19.1.
 # The image ships the ascend-v1.0.5 branch stack (vllm/vllm-ascend
 # 0.23.0). The guarded v2.x code imports the pre-0.23 vllm layout
 # (vllm.entrypoints.openai.utils / vllm.entrypoints.utils exist
@@ -134,35 +134,67 @@ uv pip install --no-deps -e "$TARGET_ROOT" --system
 # rollout-backed entry dies on
 #   ModuleNotFoundError: No module named 'vllm.entrypoints.openai.utils'
 #
-# Recipe per vllm-ascend's own Dockerfile at v0.22.1rc1:
-#   - vllm-ascend 0.22.1rc1 PyPI wheel with --no-deps: its pins would
-#     re-resolve the frozen image stack (torch_npu 2.10.0.post2 etc);
-#   - vllm 0.22.1 from SOURCE with VLLM_TARGET_DEVICE=empty (pure
+# Pin to what the guarded v2.1.2 release declares: pyproject.vllm.toml
+# / uv.vllm.lock pin vllm==0.19.1 (upstream marker is linux x86_64 CUDA,
+# but that is the version the release is written and tested against).
+# vllm-ascend versions track vllm 1:1, so the matching plugin is
+# 0.19.1rc1 (the only 0.19.x release; its gates test vllm_version_is("0.19.1")).
+#
+# Recipe per vllm-ascend's own Dockerfile at v0.19.1rc1:
+#   - vllm 0.19.1 from SOURCE with VLLM_TARGET_DEVICE=empty (pure
 #     Python, no compiled kernels - the ascend plugin supplies the
-#     device layer). NEVER install vllm from PyPI here: the wheel is
-#     built against torch==2.11.0, incompatible with the image's
-#     torch 2.10.0 and areal's torch<2.11 pin. --no-deps keeps the
-#     image stack untouched, --no-build-isolation lets setup.py see
-#     the system torch;
-#   - triton-ascend stays as the image's 3.2.2 (same 3.2.x generation
-#     as this line's 3.2.1);
-#   - the source build additionally needs setuptools-rust/setuptools-scm
-#     in the system env: --no-build-isolation skips the declared
-#     build-system requires, but setup.py imports both unconditionally.
-#     The optional rust extension is skipped when cargo is absent (same
-#     as vllm-ascend's own image, which ships no rust toolchain).
+#     device layer; same for A2 and A3). --no-deps keeps the image
+#     stack untouched, --no-build-isolation lets setup.py see the
+#     system torch; setuptools-rust/setuptools-scm cover its
+#     unconditional setup.py imports (optional rust ext skipped when
+#     cargo is absent);
+#   - vllm-ascend 0.19.1rc1 is device-specific (the wheel embeds
+#     SOC_VERSION in _build_info.__device_type__, enforced by
+#     check_ascend_device_type):
+#       * A2: PyPI wheel (built for ascend910b1) with --no-deps: its
+#         pins would re-resolve the frozen image stack (torch 2.9.0 /
+#         torch_npu 2.9.0 / triton-ascend 3.2.0, upstream matrix CANN
+#         8.5.1) while the image has torch 2.10.0 / torch_npu
+#         2.10.0.post2 / triton-ascend 3.2.2 on CANN 9.0.1;
+#       * A3: same 0.19.1rc1 from SOURCE with SOC_VERSION=ascend910_9391
+#         + catlass submodule + custom kernels (COMPILE_CUSTOM_KERNELS=1),
+#         using the image's CANN env (same build the image used for its
+#         own 0.23.0 A3 stack).
 # Applies to ALL profiles: fsdp-only entries (gsm8k_sft) double as
 # the control that the swap does not disturb the vllm-free path.
 # TODO(vllm-0.23): drop this block once upstream ships a v2.x NPU
 # image or vllm-ascend catches up with mainline's target layout.
 # -------------------------------------------------------
-VLLM_SRC="$GITHUB_WORKSPACE/vllm-0.22.1-src"
-shallow_clone https://github.com/vllm-project/vllm.git v0.22.1 "$VLLM_SRC"
-pip_aliyun --no-deps vllm-ascend==0.22.1rc1
+VLLM_SRC="$GITHUB_WORKSPACE/vllm-0.19.1-src"
+shallow_clone https://github.com/vllm-project/vllm.git v0.19.1 "$VLLM_SRC"
 pip_aliyun "setuptools-rust>=1.9.0" "setuptools-scm>=8.0"
 VLLM_TARGET_DEVICE=empty uv pip install --system --no-deps --no-build-isolation \
   -e "$VLLM_SRC"
-python -c "import torch, torch_npu, vllm, vllm_ascend; from vllm.entrypoints.openai.utils import validate_json_request; print(f'vllm {vllm.__version__} + vllm-ascend 0.22.1rc1 layout OK; torch {torch.__version__}, torch_npu {torch_npu.__version__}')"
+
+SOC_NUM=$(python -c "import torch_npu; print(torch_npu.npu.get_soc_version())")
+if (( SOC_NUM >= 250 && SOC_NUM <= 255 )); then
+  # A3 (Atlas 910_93xx): build vllm-ascend 0.19.1rc1 for ascend910_9391
+  # (the PyPI wheel is A2-built and fails check_ascend_device_type here).
+  VLLM_ASCEND_SRC="$GITHUB_WORKSPACE/vllm-ascend-0.19.1rc1-src"
+  shallow_clone https://github.com/vllm-project/vllm-ascend.git v0.19.1rc1 "$VLLM_ASCEND_SRC"
+  ( cd "$VLLM_ASCEND_SRC" && git submodule update --init --recursive )
+  (
+    set +u
+    if [[ -f /usr/local/Ascend/ascend-toolkit/set_env.sh ]]; then
+      . /usr/local/Ascend/ascend-toolkit/set_env.sh
+    fi
+    if [[ -f /usr/local/Ascend/nnal/atb/set_env.sh ]]; then
+      . /usr/local/Ascend/nnal/atb/set_env.sh
+    fi
+    export LD_LIBRARY_PATH="/usr/local/Ascend/cann-9.0.1/aarch64-linux/devlib/linux/aarch64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export SOC_VERSION=ascend910_9391 COMPILE_CUSTOM_KERNELS=1
+    uv pip install --system --no-build-isolation --no-deps -e "$VLLM_ASCEND_SRC"
+  )
+else
+  # A2 (Atlas 910B): PyPI 0.19.1rc1 wheel is built for ascend910b1.
+  pip_aliyun --no-deps vllm-ascend==0.19.1rc1
+fi
+python -c "import torch, torch_npu, vllm; assert vllm.__version__ == '0.19.1', vllm.__version__; import vllm_ascend; from vllm.entrypoints.openai.utils import validate_json_request; print(f'vllm {vllm.__version__} + vllm-ascend 0.19.1rc1 layout OK; torch {torch.__version__}, torch_npu {torch_npu.__version__}')"
 
 # -------------------------------------------------------
 # 1c. hermes profile: the agent runtime package. The model is the

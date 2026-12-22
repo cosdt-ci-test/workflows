@@ -28,7 +28,7 @@ SUPPORTED_PROFILES=(
   diffusers-controlnet-sdxl diffusers-llada2 diffusers-gligen diffusers-controlnet-wds
   diffusers-orpo-wds diffusers-sdxl-full
   diffusers-kandinsky-prior diffusers-multi-subject-inpaint diffusers-pixart
-  diffusers-realfill diffusers-flux2-klein diffusers-bria-fibo2
+  diffusers-realfill diffusers-flux2-klein
 )
 profile_known=0
 for _p in "${SUPPORTED_PROFILES[@]}"; do
@@ -139,15 +139,13 @@ install_example_stack() {
 }
 
 # download_assets <what>: comma-separated tokens from
-# {sd15, sd15-inpaint, sdxl, 3d-icon, cogvideo, cogvideo-dataset, sana-sprint, bria-fibo2}. Each
+# {sd15, sd15-inpaint, sdxl, 3d-icon, cogvideo, cogvideo-dataset}. Each
 # token exports a path to GITHUB_ENV under the name overlay_args reference:
 #   sd15         -> SD15_MODEL_PATH     (AI-ModelScope/stable-diffusion-v1-5)
 #   sd15-inpaint -> SD15_INPAINT_PATH   (AI-ModelScope/stable-diffusion-inpainting)
 #   3d-icon      -> THREE_D_ICON_PATH   (hf-mirror linoyts/3d_icon)
 #   cogvideo     -> COGVIDEOX_MODEL_PATH + COGVIDEOX_DATASET_DIR
 #   cogvideo-dataset -> COGVIDEOX_DATASET_DIR
-#   sana-sprint  -> SANA_SPRINT_TEACHER_PATH (HF)
-#   bria-fibo2   -> BRIA_FIBO2_MODEL_PATH (briaai/Fibo-2.0-dev)
 #   sdxl         -> SDXL_MODEL_PATH     (AI-ModelScope/stable-diffusion-xl-base-1.0，仅 fp16 权重)
 download_assets() {
   DIFFUSERS_DOWNLOAD="$1" python - <<'PY'
@@ -362,19 +360,6 @@ if "sd15-inpaint" in WANT:
         ignore_file_pattern=["*.fp16.*"],
     )
 
-# bria fibo-2: model_index + processor/scheduler + text_encoder/transformer/vae.
-# The ModelScope mirror is accessible; the HF repo is gated.
-if "bria-fibo2" in WANT:
-    snapshot(
-        "BRIA_FIBO2_MODEL_PATH",
-        "briaai/Fibo-2.0-dev",
-        allow_file_pattern=[
-            "model_index.json", "scheduler/*", "processor/*",
-            "text_encoder/*", "transformer/*", "vae/*",
-        ],
-        ignore_file_pattern=["*.bin", "*.fp16.*"],
-    )
-
 # CogVideoX-2b (transformer + T5 text_encoder + VAE). The ModelScope repo
 # layout is already clean (component dirs only, no single-file/fp16 dupes).
 # Dataset: Wild-Heart/Disney-VideoGeneration-Dataset (69 videos, ~25 MB,
@@ -437,23 +422,6 @@ if "3d-icon" in WANT:
         failures.append(f"linoyts/3d_icon: {type(exc).__name__}: {exc}")
         print(f"FAIL linoyts/3d_icon: {exc}", flush=True)
 
-# sana-sprint: the SANA-Sprint teacher model for research_projects/sana. The
-# script reads <path>/transformer/diffusion_pytorch_model.safetensors directly
-# (load_file, not from_pretrained), so --pretrained_model_name_or_path must be
-# a LOCAL directory; pre-download it here.
-if "sana-sprint" in WANT:
-    try:
-        dest = WORKSPACE / "sana_sprint_teacher"
-        dest.mkdir(parents=True, exist_ok=True)
-        hf_snapshot(
-            "Efficient-Large-Model/SANA_Sprint_1.6B_1024px_teacher_diffusers",
-            local_dir=str(dest),
-        )
-        export("SANA_SPRINT_TEACHER_PATH", str(dest))
-    except Exception as exc:  # noqa: BLE001
-        failures.append(f"SANA_Sprint_1.6B: {type(exc).__name__}: {exc}")
-        print(f"FAIL SANA_Sprint_1.6B: {exc}", flush=True)
-
 if exports:
     with open(ENV_FILE, "a", encoding="utf-8") as handle:
         for key, value in exports.items():
@@ -511,10 +479,8 @@ declare -A PROFILE_ASSETS=(
   [diffusers-lcm]="sd15"
   [diffusers-cogvideo]="cogvideo"
   [diffusers-cogvideo-i2v]="cogvideo-dataset"
-  [diffusers-sana]="sana-sprint"
   [diffusers-multi-subject-inpaint]="sd15-inpaint"
   [diffusers-realfill]="sd15-inpaint"
-  [diffusers-bria-fibo2]="bria-fibo2"
   [diffusers-sdxl-full]="sdxl"
   [diffusers-t2i-adapter]="sdxl"
   [diffusers-sdxl]="sdxl"
@@ -719,50 +685,6 @@ print(f"prepared {num_samples}-sample orpo webdataset shard at {tar_path}", flus
 PY
 }
 
-# sana (sprint distill): teacher from ModelScope/hf-mirror, plus a local parquet
-# fixture. The script's __getitem__ does Image.open(io.BytesIO(item["image"])),
-# and the upstream dataset's image column is auto-decoded to PIL by datasets
-# (TypeError). A hand-built parquet keeps "image" as plain binary so datasets
-# returns bytes. Columns must be exactly llava (str) + image (bytes).
-setup_diffusers_sana() {
-  python3 - <<'PY'
-import io
-import os
-
-import pyarrow as pa
-import pyarrow.parquet as pq
-from PIL import Image, ImageDraw
-
-num_samples = 64
-size = 512
-root = os.path.join(os.environ["GITHUB_WORKSPACE"], "sana_fixture")
-os.makedirs(root, exist_ok=True)
-path = os.path.join(root, "sana_train.parquet")
-
-prompts = []
-images = []
-for i in range(num_samples):
-    image = Image.new("RGB", (size, size), (60 + i % 180, 120, 160))
-    draw = ImageDraw.Draw(image)
-    draw.rectangle([64, 64, size - 64, size - 64], outline=(240, 240, 240), width=6)
-    buf = io.BytesIO()
-    image.save(buf, format="JPEG")
-    images.append(buf.getvalue())
-    prompts.append(f"a synthetic line drawing scene {i}")
-
-table = pa.table(
-    {
-        "llava": pa.array(prompts, type=pa.string()),
-        "image": pa.array(images, type=pa.binary()),
-    }
-)
-pq.write_table(table, path)
-with open(os.environ["GITHUB_ENV"], "a") as fh:
-    fh.write(f"SANA_FIXTURE_PARQUET={path}\n")
-print(f"prepared {num_samples}-sample sana fixture parquet at {path}", flush=True)
-PY
-}
-
 # llada2: pre-warm the datasets cache for Salesforce/wikitext (wikitext-2-raw-v1).
 # The run step then loads from cache even if a live hub lookup fails transiently
 # (datasets would otherwise fall back to an older cached config name and abort).
@@ -925,46 +847,6 @@ ds.to_parquet(str(data_dir / "train-00000-of-00001.parquet"))
 
 with open(os.environ["GITHUB_ENV"], "a") as fh:
     fh.write(f"FLUX2_KLEIN_DATASET={data_dir}\n")
-print(f"prepared img2img dataset at {data_dir}", flush=True)
-PY
-}
-
-setup_diffusers_bria_fibo2() {
-  python -m pip install "transformers>=5.20.1"
-  python3 - <<'PY'
-import os
-from pathlib import Path
-
-from datasets import Dataset, Features, Image as ImageFeature, Value
-from PIL import Image, ImageDraw
-
-size = 512
-images, conds, captions = [], [], []
-for i in range(8):
-    img = Image.new("RGB", (size, size), (60 + i % 180, 120, 160))
-    ImageDraw.Draw(img).rectangle([64, 64, size - 64, size - 64], outline=(240, 240, 240), width=6)
-    cond = Image.new("RGB", (size, size), (30, 30, 30))
-    ImageDraw.Draw(cond).line([0, (i * 61) % size, size, (i * 97) % size], fill=(255, 255, 255), width=8)
-    images.append(img)
-    conds.append(cond)
-    captions.append(f"a synthetic line drawing scene {i}")
-
-features = Features(
-    {
-        "image": ImageFeature(),
-        "cond_image": ImageFeature(),
-        "text": Value("string"),
-    }
-)
-ds = Dataset.from_dict(
-    {"image": images, "cond_image": conds, "text": captions}, features=features
-)
-data_dir = Path(os.environ["GITHUB_WORKSPACE"]) / "bria_fibo2_img2img_dataset"
-data_dir.mkdir(parents=True, exist_ok=True)
-ds.to_parquet(str(data_dir / "train-00000-of-00001.parquet"))
-
-with open(os.environ["GITHUB_ENV"], "a") as fh:
-    fh.write(f"BRIA_FIBO2_DATASET={data_dir}\n")
 print(f"prepared img2img dataset at {data_dir}", flush=True)
 PY
 }

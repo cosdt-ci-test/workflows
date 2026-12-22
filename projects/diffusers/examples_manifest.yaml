@@ -1,23 +1,47 @@
 version: 1
 scan:
   root: examples
-  # .yaml is not scanned: the files under examples/ are deepspeed/accelerate
-  # run configs, not launchable examples. .md/.txt/.json are non-examples.
   include_extensions: ['.py', '.sh']
-  # files-only 模型（docs/examples-guard-engine.md §2.7）。2026-10-08 起
-  # 对齐收口：原 scan.exclude 的 33 条规则全部迁入
-  # unsupported 段（上游自测 / helper / pipeline 模块 / community 整目录等，
-  # 带分组注释与理由），scan 只保留 root + include_extensions 两个键。
-  # unsupported 覆盖全部 308 个扫描文件：supported(52) + unsupported(256)。
-
-# 新版 diffusers 需求 huggingface-hub>=1.23，huggingface-hub>=1.23 需求
-# transformers>=5.x，任何 transformers<5.x 的用例都无法跑通
+  # 扫描文件 313 = supported(52) + unsupported(245) + scan.exclude(16)。
+  exclude:
+    # ===== CUDA 硬编码类 =====
+    # 训练循环里无条件 text_encoding_pipeline.to("cuda")（L1094）；另有 torch.backends.cuda.matmul.allow_tf32（L874）
+    - examples/cogview4-control/train_control_cogview4.py
+    # L286 无条件 pipe = pipe.to("cuda")
+    - examples/community/tiled_upscaling.py
+    # 演示主线无条件 src / operator / model 均 .to("cuda")（L440/444/452）
+    - examples/community/dps_pipeline.py
+    # 无条件 .to("cuda") / .to(device="cuda")（L19/20/40）
+    - examples/research_projects/control_lora/control_lora.py
+    # dist.init_process_group(backend="nccl")、torch.cuda.set_device、torch.device("cuda")、init_device_mesh("cuda", ...) 全硬编码
+    - examples/cosmos3/inference_cosmos3.py
+    # GATED_MODEL（registry 含 black-forest-labs/FLUX.1-dev、FLUX.2-klein-base-9B）；同目录 profiling_utils.py：pipe.to("cuda")、torch.cuda.Event / synchronize / empty_cache、ProfilerActivity.CUDA、sort_by="cuda_time_total"
+    - examples/profiling/profiling_pipelines.py
+    # GATED_MODEL；且硬编码 BitsAndBytesConfig(load_in_8bit=True) + device_map="auto"/"balanced"（bitsandbytes 8bit 为 CUDA 专用）
+    - examples/research_projects/flux_lora_quantization/compute_embeddings.py
+    # GATED_MODEL；且默认走 BitsAndBytesConfig(load_in_4bit=True, nf4) + prepare_model_for_kbit_training（bitsandbytes/CUDA）
+    - examples/research_projects/flux_lora_quantization/train_dreambooth_lora_flux_miniature.py
+    # pipe.to("cuda")、torch.Generator(device="cuda")、torch.cuda.empty_cache()（L63/66/91）
+    - examples/research_projects/realfill/infer.py
+    # GATED_MODEL；且 load_in_8bit=True + device_map="auto"/"balanced"、无条件 torch.cuda.max_memory_allocated()（L46/66）
+    - examples/research_projects/sd3_lora_colab/compute_embeddings.py
+    # GATED_MODEL；device 只在 torch.cuda.is_available() / mps 里选，否则 raise Exception("No CUDA or MPS device available")（L49-66），无 NPU 分支
+    - examples/server/server.py
+    # GATED_MODEL；同目录 Pipelines.py 同样只认 cuda/mps，否则 raise Exception("No CUDA or MPS device available")（L41-58/66）
+    - examples/server-async/serverasync.py
+    # --device 默认 "cuda"、choices=["cuda","cpu"]（L83），无 npu 选项，NPU 上默认直接报错
+    - examples/community/cogvideox_ddim_inversion.py
+    # import colossalai（旧 API，依赖 CUDA/NCCL）+ 无条件 torch.cuda.synchronize / reset_peak_memory_stats / max_memory_allocated
+    - examples/research_projects/colossalai/train_dreambooth_colossalai.py
+    # 硬编码 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")（大模型推理，CPU 无法体现特性）
+    - examples/research_projects/pixart/run_pixart_alpha_controlnet_pipeline.py
+    # 硬编码 --device 默认 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")；--offload group（use_stream=True 但 onload_device=args.device=cpu → ValueError）与 --seed（torch.Generator(device=args.device)=cpu 与 npu logits 不匹配）在 NPU 上会挂
+    - examples/discrete_diffusion/sample_llada2.py
 
 supported:
   # ${...} 由 setup_example.sh 预下后写入 GITHUB_ENV：
   #   ${SD15_MODEL_PATH} / ${THREE_D_ICON_PATH} <- profile diffusers-sd15
-  # SDXL 模型直接走 stabilityai/stable-diffusion-xl-base-1.0 在线加载。
-
+  # SDXL 模型走 ${SDXL_MODEL_PATH}（setup 预下）或在线加载 stabilityai/stable-diffusion-xl-base-1.0。
 
   # FLUX.2 Klein 4B LoRA（t2i）。传 --enable_npu_flash_attention 走
   # transformer.set_attention_backend("_native_npu")；模型非 gated，setup 预下 ~15GB。
@@ -1147,29 +1171,6 @@ unsupported:
   - examples/dreambooth/train_dreambooth_lora_ideogram4.py
   - examples/cosmos/eval_cosmos_predict25_lora.py
   - examples/cosmos/train_cosmos_predict25_lora.py
-  # ==== CUDA硬编码类 =======================================================
-  - examples/cogview4-control/train_control_cogview4.py
-  - examples/community/tiled_upscaling.py
-  - examples/community/dps_pipeline.py
-  - examples/community/run_onnx_controlnet.py
-  - examples/community/run_tensorrt_controlnet.py
-  - examples/research_projects/control_lora/control_lora.py
-  - examples/cosmos3/inference_cosmos3.py
-  - examples/profiling/profiling_pipelines.py
-  - examples/research_projects/flux_lora_quantization/compute_embeddings.py # GATED_MODEL
-  - examples/research_projects/flux_lora_quantization/train_dreambooth_lora_flux_miniature.py # GATED_MODEL
-  - examples/research_projects/realfill/infer.py
-  - examples/research_projects/sd3_lora_colab/compute_embeddings.py # GATED_MODEL
-  - examples/server/server.py # GATED_MODEL
-  - examples/server-async/serverasync.py # GATED_MODEL
-  # device 只认 cuda/cpu
-  - examples/community/cogvideox_ddim_inversion.py
-  - examples/research_projects/pixart/run_pixart_alpha_controlnet_pipeline.py
-  # device_map="auto" + trust_remote_code
-  - examples/discrete_diffusion/sample_llada2.py
-  # colossalai（依赖 CUDA/NCCL）
-  - examples/research_projects/colossalai/inference.py
-  - examples/research_projects/colossalai/train_dreambooth_colossalai.py
   # ===== transformers 版本不兼容 ===========================================
   # 上游 transformers 5.x 的 API 变动导致这些脚本无法兼容：
   # 1) custom_diffusion：新 transformers 把 modifier token <new1> 切成多个 token，
@@ -1324,7 +1325,7 @@ unsupported:
   - examples/server-async/utils/wrappers.py
   - examples/vqgan/discriminator.py
   # 转换 / 数据预处理 / README 式启动脚本：纯配套工具，非训练入口
-  # （sana_sprint 的 .sh 是 README 式下载+启动指南，其 .py 已 supported）。
+  # （sana_sprint 的 .sh 是 README 式下载+启动指南，其 .py 见上方 NPU 算子/功能缺口组）。
   - examples/cosmos/create_prompts_for_gr1_dataset.py
   - examples/cosmos/download_and_preprocess_datasets.sh
   - examples/dreambooth/convert_to_imagefolder.py
@@ -1341,9 +1342,12 @@ unsupported:
   - examples/inference/inpainting.py
   - examples/model_search/pipeline_easy.py
   - examples/server-async/test.py
+  # colossalai 推理片段：占位 model_id（"path-to-your-trained-model"）、无 __main__，
+  # 非独立入口（目录 README 也未引用）；device 直接 .to("cuda")。
+  - examples/research_projects/colossalai/inference.py
   # community/ 其余 105 个无 __main__ 的 custom_pipeline 模块：只能经
   # DiffusionPipeline.from_pretrained(custom_pipeline=...) 加载；
-  # 有入口的 5 条见上方 CUDA_DEP / OTHER_BACKEND 组。
+  # 有入口的见 scan.exclude 的 CUDA 硬编码类 / 上方 OTHER_BACKEND 组。
   - examples/community/adaptive_mask_inpainting.py
   - examples/community/bit_diffusion.py
   - examples/community/checkpoint_merger.py
@@ -1368,7 +1372,6 @@ unsupported:
   - examples/community/latent_consistency_txt2img.py
   - examples/community/llm_grounded_diffusion.py
   - examples/community/lpw_stable_diffusion.py
-  - examples/community/lpw_stable_diffusion_onnx.py
   - examples/community/lpw_stable_diffusion_xl.py
   - examples/community/magic_mix.py
   - examples/community/marigold_depth_estimation.py

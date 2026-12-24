@@ -2,8 +2,18 @@ version: 1
 scan:
   root: examples
   include_extensions: ['.py', '.sh']
-  # 当前 v2.1.2，扫描共 164 个
-  # 支持用例（4）+ 可看护暂不支持用例（35）+ 不可看护对象（125）
+  # 当前 v2.1.2，扫描文件 164 = supported(4) + unsupported(158) + scan.exclude(2)。
+  # （unsupported 含 可看护暂不支持(33) + 不可看护对象(125)）
+  exclude:
+    # ===== CUDA 硬编码类 =====
+    # worker examples/swe/qwen38_flash_next/actor_worker.py:51 硬编码
+    # torch.cuda.set_per_process_memory_fraction(1.0, torch.cuda.current_device())；
+    # 另有 flashinfer 后端（train_rl.py:25-26）、SGLang 与 SlurmScheduler（L228/229/281）
+    - examples/swe/qwen38_flash_next/train_rl.py
+    # examples/swe/rl/qwen38_27b/qwen27_actor_worker.py:23 硬编码
+    # torch.cuda.set_per_process_memory_fraction(1.0, torch.cuda.current_device())；
+    # 复用 qwen38_flash_next/train_rl 的入口（import flash_entry）
+    - examples/swe/rl/qwen38_27b/qwen27_train_rl.py
 
 # 看护 release 线（workflow target_ref 留空，由引擎按 latest release
 # 解析）。supported 配方用专用镜像 ghcr.1ms.run/hwvanici/areal_npu:v1.0.5-a2；
@@ -584,9 +594,6 @@ unsupported:
   # 沙箱必须 AEnvironment 集群（k8s+Helm），CI 无集群；自建路线实测锁死（容器无 
   # CAP_SYS_ADMIN、mount 被拒，起不了 DinD/k8s）。回归：单容器自托管或注入 AENV_SYSTEM_URL
   - examples/swe/train_swe_rl.py
-  # Arena RL：需 Arena 在线 Stream 服务与 slurm/sbatch 集群提交
-  - examples/swe/qwen38_flash_next/train_rl.py
-  - examples/swe/rl/qwen38_27b/qwen27_train_rl.py
   # SGLang rollout 硬依赖（脚本断言；AReaL NPU 栈不支持 SGLang）
   - examples/math/gsm8k_score_centering.py
   # SGLang rollout + Megatron/AWEX（8 卡；AReaL NPU 栈不支持 SGLang）

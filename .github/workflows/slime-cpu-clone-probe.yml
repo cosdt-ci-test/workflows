@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Slime environment
+        description: CPU clone environment, or checkpoint for the isolated A3 save experiment
         type: choice
-        options: [docker, pip, all]
+        options: [docker, pip, all, checkpoint]
         default: docker
       rounds:
-        description: Sequential rounds in the same Pod per environment
+        description: CPU clone rounds per Pod (checkpoint always runs once)
         type: choice
         options: ['1', '2', '3', '4']
         default: '4'
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   probe:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/doc-test'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/slime-checkpoint' && inputs.mode != 'checkpoint'
     name: CPU clone (${{ matrix.mode }})
     runs-on: linux-aarch64-a3-800i-8
     timeout-minutes: 240
@@ -105,5 +105,72 @@ jobs:
         with:
           name: slime-cpu-clone-${{ matrix.mode }}-${{ github.run_attempt }}
           path: /tmp/slime-cpu-clone-logs/
+          retention-days: 14
+          if-no-files-found: warn
+
+  checkpoint:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/slime-checkpoint' && inputs.mode == 'checkpoint'
+    name: Slime checkpoint (Docker, A3)
+    runs-on: linux-aarch64-a3-800i-8
+    timeout-minutes: 60
+    concurrency: slime-cpu-clone-probe-docker
+    container:
+      image: swr.cn-north-4.myhuaweicloud.com/lltiaor/slime-ascend:9.1.0-a3-py3.12-ac8036e43df8
+      options: >-
+        --shm-size=16g --ulimit memlock=-1 --ulimit stack=67108864
+        --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc
+        --volume=/usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+        --volume=/usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro
+        --volume=/usr/local/dcmi:/usr/local/dcmi:ro
+        --volume=/etc/ascend_install.info:/etc/ascend_install.info:ro
+    env:
+      PROBE_LOGS: /tmp/slime-checkpoint-logs
+      PYTHONDONTWRITEBYTECODE: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check snapshot safety and measure CPU staging
+        id: run_probe
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p "$PROBE_LOGS"
+          scratch="$(mktemp -d /tmp/slime-checkpoint.XXXXXXXX)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          export TMPDIR="$scratch"
+          export XDG_CACHE_HOME="$TMPDIR/cache" TORCH_HOME="$TMPDIR/torch"
+          export HF_HOME="$TMPDIR/hf" TRITON_CACHE_DIR="$TMPDIR/triton"
+          export ASCEND_WORK_PATH="$TMPDIR/ascend"
+          source /usr/local/Ascend/ascend-toolkit/set_env.sh
+          if [[ -f /usr/local/Ascend/nnal/atb/set_env.sh ]]; then
+            source /usr/local/Ascend/nnal/atb/set_env.sh
+          fi
+          export PYTHONPATH="/workspace/Megatron-LM:/workspace/MegatronAdaptor${PYTHONPATH:+:$PYTHONPATH}"
+          git -C /workspace/slime-ascend rev-parse HEAD | tee "$PROBE_LOGS/slime-commit.txt"
+          # Keep the memory measurements even if the small distributed save fails.
+          status=0
+          for part in snapshot memory; do
+            echo "Running checkpoint probe: $part"
+            limit=15m
+            if [[ "$part" == memory ]]; then limit=35m; fi
+            PROBE_PART="$part" timeout --kill-after=30s "$limit" torchrun --standalone --nproc-per-node=8 \
+              scripts/slime_checkpoint_probe.py 2>&1 | tee "$PROBE_LOGS/$part.log" || status=1
+          done
+          exit "$status"
+      - name: Collect per-rank evidence
+        if: always()
+        env:
+          PROBE_OUTCOME: ${{ steps.run_probe.outcome }}
+        shell: bash
+        run: python3 scripts/slime_checkpoint_probe.py --summary
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slime-checkpoint-${{ github.run_attempt }}
+          path: /tmp/slime-checkpoint-logs/
           retention-days: 14
           if-no-files-found: warn

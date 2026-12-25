@@ -151,6 +151,7 @@ download_assets() {
   DIFFUSERS_DOWNLOAD="$1" python - <<'PY'
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 os.environ.setdefault("TQDM_MININTERVAL", "15")
@@ -160,7 +161,6 @@ from modelscope import snapshot_download
 WORKSPACE = Path(os.environ["GITHUB_WORKSPACE"])
 ENV_FILE = os.environ["GITHUB_ENV"]
 MODEL_CACHE = Path(os.environ.get("MODELSCOPE_CACHE", os.path.expanduser("~/.cache/modelscope")))
-MODEL_CACHE.mkdir(parents=True, exist_ok=True)
 WANT = {item.strip() for item in os.environ.get("DIFFUSERS_DOWNLOAD", "").split(",") if item.strip()}
 
 # ModelScope's snapshot_download gives up on a single file once its own
@@ -171,6 +171,52 @@ DOWNLOAD_ATTEMPTS = 3
 
 exports: dict[str, str] = {}
 failures: list[str] = []
+
+
+def cache_intact(root: Path) -> bool:
+    import json
+    import zipfile
+
+    from safetensors import safe_open
+
+    for path in sorted(root.rglob("*.safetensors")):
+        try:
+            with safe_open(path, framework="pt") as handle:
+                handle.keys()
+        except Exception:
+            return False
+    for path in sorted(root.rglob("*.json")):
+        try:
+            json.loads(path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return False
+    for path in sorted(root.rglob("*.bin")):
+        try:
+            with zipfile.ZipFile(path) as archive:
+                if archive.testzip() is not None:
+                    return False
+        except Exception:
+            return False
+    return True
+
+
+def find_cached_ms(ms_id: str) -> Path | None:
+    org, name = ms_id.split("/", 1)
+    candidates: list[Path] = []
+    for base in (MODEL_CACHE, MODEL_CACHE / "hub" / "models", MODEL_CACHE / "models"):
+        candidates.append(base / org / name)
+        for rev in sorted((base / f"{org}--{name}" / "snapshots").glob("*")):
+            candidates.append(rev)
+    for root in candidates:
+        if not root.is_dir():
+            continue
+        if not any((root / m).is_file() for m in ("model_index.json", "config.json")):
+            continue
+        if not (list(root.rglob("*.safetensors")) or list(root.rglob("*.bin"))):
+            continue
+        if cache_intact(root):
+            return root
+    return None
 
 
 def export(name: str, path: str) -> None:
@@ -236,10 +282,16 @@ def corrupt_weights(root: Path) -> list[Path]:
 
 
 def snapshot(name: str, ms_id: str, **kwargs) -> None:
+    cached = find_cached_ms(ms_id)
+    if cached is not None:
+        print(f"using cached {ms_id} -> {cached}", flush=True)
+        export(name, str(cached))
+        return
     last: Exception | None = None
+    tmp_cache = tempfile.mkdtemp(prefix="diffusers-model-", dir="/tmp")
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
         try:
-            local = Path(snapshot_download(ms_id, cache_dir=str(MODEL_CACHE), **kwargs))
+            local = Path(snapshot_download(ms_id, cache_dir=tmp_cache, **kwargs))
             bad = corrupt_weights(local)
             if bad:
                 for path in bad:
@@ -307,12 +359,20 @@ if "sdxl" in WANT:
         "vae/diffusion_pytorch_model.fp16.safetensors",
     ]
     sx_ok = False
+    cached = find_cached_ms("AI-ModelScope/stable-diffusion-xl-base-1.0")
+    if cached is not None and all((cached / p).is_file() for p in sx_required) and cache_intact(cached):
+        print(f"using cached AI-ModelScope/stable-diffusion-xl-base-1.0 -> {cached}", flush=True)
+        export("SDXL_MODEL_PATH", str(cached))
+        sx_ok = True
+    sx_cache = tempfile.mkdtemp(prefix="diffusers-sdxl-", dir="/tmp")
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        if sx_ok:
+            break
         try:
             sx_local = Path(
                 snapshot_download(
                     "AI-ModelScope/stable-diffusion-xl-base-1.0",
-                    cache_dir=str(MODEL_CACHE),
+                    cache_dir=sx_cache,
                     allow_file_pattern=[
                         "model_index.json",
                         "scheduler/*",
@@ -504,25 +564,78 @@ hub_snapshot() {
   local repo="$1" dest="$2" env_var="$3" allow="$4" ignore="$5"
   HUB_SNAPSHOT_REPO="$repo" HUB_SNAPSHOT_DEST="$dest" HUB_SNAPSHOT_VAR="$env_var" \
     HUB_SNAPSHOT_ALLOW="$allow" HUB_SNAPSHOT_IGNORE="$ignore" python3 - <<'PY'
+import fnmatch
 import os
+import tempfile
 from pathlib import Path
 
 from huggingface_hub import snapshot_download
 
 repo = os.environ["HUB_SNAPSHOT_REPO"]
 dest = Path(os.environ["GITHUB_WORKSPACE"]) / os.environ["HUB_SNAPSHOT_DEST"]
-dest.mkdir(parents=True, exist_ok=True)
-kwargs = {"local_dir": str(dest)}
 allow = os.environ.get("HUB_SNAPSHOT_ALLOW", "-")
 ignore = os.environ.get("HUB_SNAPSHOT_IGNORE", "-")
-if allow != "-":
-    kwargs["allow_patterns"] = [p for p in allow.split(",") if p]
-if ignore != "-":
-    kwargs["ignore_patterns"] = [p for p in ignore.split(",") if p]
-snapshot_download(repo, **kwargs)
+allow_patterns = [p for p in allow.split(",") if p] if allow != "-" else []
+ignore_patterns = [p for p in ignore.split(",") if p] if ignore != "-" else []
+hf_home = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
+
+
+def wanted(rel: str) -> bool:
+    if allow_patterns and not any(fnmatch.fnmatch(rel, p) for p in allow_patterns):
+        return False
+    if ignore_patterns and any(fnmatch.fnmatch(rel, p) for p in ignore_patterns):
+        return False
+    return True
+
+
+def cached_snapshot() -> Path | None:
+    org, name = repo.split("/", 1)
+    snapshots = hf_home / "hub" / f"models--{org}--{name}" / "snapshots"
+    try:
+        from safetensors import safe_open
+    except Exception:
+        safe_open = None
+    for rev in sorted(snapshots.glob("*")):
+        if not rev.is_dir():
+            continue
+        rels = [p.relative_to(rev).as_posix() for p in rev.rglob("*") if p.is_file()]
+        rels = [rel for rel in rels if wanted(rel)]
+        if not any(rel.endswith(".safetensors") for rel in rels):
+            continue
+        if not any(rel.endswith(".json") for rel in rels):
+            continue
+        if safe_open is not None:
+            ok = True
+            for rel in rels:
+                if not rel.endswith(".safetensors"):
+                    continue
+                try:
+                    with safe_open(rev / rel, framework="pt") as handle:
+                        handle.keys()
+                except Exception:
+                    ok = False
+                    break
+            if not ok:
+                continue
+        return rev
+    return None
+
+
+cached = cached_snapshot()
+if cached is not None:
+    print(f"using cached {repo} -> {cached}", flush=True)
+    target = cached
+else:
+    target = Path(tempfile.mkdtemp(prefix="diffusers-hf-", dir="/tmp"))
+    kwargs = {"local_dir": str(target)}
+    if allow_patterns:
+        kwargs["allow_patterns"] = allow_patterns
+    if ignore_patterns:
+        kwargs["ignore_patterns"] = ignore_patterns
+    snapshot_download(repo, **kwargs)
+    print(f"pre-downloaded {repo} -> {target}", flush=True)
 with open(os.environ["GITHUB_ENV"], "a") as fh:
-    fh.write(f"{os.environ['HUB_SNAPSHOT_VAR']}={dest}\n")
-print(f"pre-downloaded {repo} -> {dest}", flush=True)
+    fh.write(f"{os.environ['HUB_SNAPSHOT_VAR']}={target}\n")
 PY
 }
 
@@ -894,6 +1007,13 @@ select_pip_index
 python -m pip install -U pip setuptools wheel
 ensure_torch_stack
 prepare_fixtures
+
+# Shared model caches on the runner's persistent volume: pre-download checks
+# and the run step's hub lookups use the same roots.
+export HF_HOME="${HF_HOME:-${HOME}/.cache/huggingface}"
+export MODELSCOPE_CACHE="${MODELSCOPE_CACHE:-${HOME}/.cache/modelscope}"
+echo "HF_HOME=${HF_HOME}" >> "$GITHUB_ENV"
+echo "MODELSCOPE_CACHE=${MODELSCOPE_CACHE}" >> "$GITHUB_ENV"
 
 # All examples: keep wandb offline. Some entrypoints default --report_to to
 # wandb; WANDB_MODE=disabled prevents any network reporting and is harmless

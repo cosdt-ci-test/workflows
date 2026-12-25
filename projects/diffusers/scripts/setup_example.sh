@@ -200,6 +200,36 @@ def cache_intact(root: Path) -> bool:
     return True
 
 
+WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth")
+
+
+def snapshot_complete(root: Path) -> bool:
+    """component dirs that ship a config.json must also ship weights; every
+    component listed in model_index.json must be present."""
+    import json
+
+    files = [p for p in root.rglob("*") if p.is_file() and p.stat().st_size > 0]
+    if not files:
+        return False
+    dirs_with_config = {p.parent for p in files if p.name == "config.json"}
+    for d in dirs_with_config:
+        if not any(p.suffix in WEIGHT_SUFFIXES for p in d.iterdir() if p.is_file()):
+            return False
+    model_index = root / "model_index.json"
+    if model_index.is_file():
+        try:
+            index = json.loads(model_index.read_text(encoding="utf-8-sig"))
+        except Exception:
+            return False
+        for key, value in index.items():
+            if key.startswith("_") or not isinstance(value, list):
+                continue
+            sub = root / key
+            if not sub.is_dir() or not any(p.is_file() for p in sub.iterdir()):
+                return False
+    return True
+
+
 def find_cached_ms(ms_id: str) -> Path | None:
     org, name = ms_id.split("/", 1)
     candidates: list[Path] = []
@@ -214,7 +244,7 @@ def find_cached_ms(ms_id: str) -> Path | None:
             continue
         if not (list(root.rglob("*.safetensors")) or list(root.rglob("*.bin"))):
             continue
-        if cache_intact(root):
+        if snapshot_complete(root) and cache_intact(root):
             return root
     return None
 
@@ -598,11 +628,26 @@ def cached_snapshot() -> Path | None:
     for rev in sorted(snapshots.glob("*")):
         if not rev.is_dir():
             continue
-        rels = [p.relative_to(rev).as_posix() for p in rev.rglob("*") if p.is_file()]
-        rels = [rel for rel in rels if wanted(rel)]
+        all_rels = {p.relative_to(rev).as_posix(): p for p in rev.rglob("*") if p.is_file() and p.stat().st_size > 0}
+        rels = [rel for rel in all_rels if wanted(rel)]
         if not any(rel.endswith(".safetensors") for rel in rels):
             continue
         if not any(rel.endswith(".json") for rel in rels):
+            continue
+        # every allow pattern must match at least one file, and every directory
+        # carrying a config.json must also carry a weight file
+        if allow_patterns and not all(any(fnmatch.fnmatch(rel, pat) for rel in rels) for pat in allow_patterns):
+            continue
+        config_dirs = {str(path.parent) for rel, path in all_rels.items() if wanted(rel) and path.name == "config.json"}
+        incomplete = False
+        for config_dir in config_dirs:
+            if not any(
+                str(all_rels[rel].parent) == config_dir and rel.endswith((".safetensors", ".bin", ".pt", ".pth"))
+                for rel in rels
+            ):
+                incomplete = True
+                break
+        if incomplete:
             continue
         if safe_open is not None:
             ok = True

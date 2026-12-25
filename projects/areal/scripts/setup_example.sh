@@ -359,13 +359,18 @@ echo "AREAL_ALLOW_DEFAULT_ADMIN_KEY=1" >> "$GITHUB_ENV"
 # -------------------------------------------------------
 # 3. Pre-download Model & Dataset (using image's native tools)
 # -------------------------------------------------------
-# No local fixtures and no shared-cache dependency (cache-seed is NOT used):
-# the dataset is fetched online at train time (`load_dataset`, inside the data
-# service), and the model is downloaded fresh on every run - HF mirror first,
-# ModelScope (魔搭) fallback - into the per-run workspace. HF_ENDPOINT is
-# exported through GITHUB_ENV so the run-example step (and any later
-# load_dataset) inherits it.
+# Reuse the runner's shared caches first: a model already in
+# ~/.cache/huggingface/hub or ~/.cache/modelscope (synced by sync-tools
+# model-library or left by an earlier run) is validated and used without
+# network access. On a miss, download into a job-private temp dir (HF first,
+# ModelScope fallback). HF_HOME / MODELSCOPE_CACHE / HF_ENDPOINT are exported
+# through GITHUB_ENV so the run-example step resolves hub repo ids (dataset
+# loaders, tokenizers) from the same caches.
+export HF_HOME="${HF_HOME:-${HOME}/.cache/huggingface}"
+export MODELSCOPE_CACHE="${MODELSCOPE_CACHE:-${HOME}/.cache/modelscope}"
 export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
+echo "HF_HOME=${HF_HOME}" >> "$GITHUB_ENV"
+echo "MODELSCOPE_CACHE=${MODELSCOPE_CACHE}" >> "$GITHUB_ENV"
 echo "HF_ENDPOINT=${HF_ENDPOINT}" >> "$GITHUB_ENV"
 export AREAL_MODEL_ID="$MODEL_ID"
 
@@ -378,54 +383,89 @@ AREAL_MODEL_PATH=$(python3 <<'PY' | tee /dev/stderr | sed -n 's/^AREAL_MODEL_PAT
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 model_id = os.environ["AREAL_MODEL_ID"]
-workspace_dir = os.path.join(
-    os.environ["GITHUB_WORKSPACE"], "areal_models", model_id.split("/")[-1]
-)
-os.makedirs(workspace_dir, exist_ok=True)
+org, name = model_id.split("/", 1)
+hf_home = Path(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")))
+ms_cache = Path(os.environ.get("MODELSCOPE_CACHE", os.path.expanduser("~/.cache/modelscope")))
 
 
-def from_hf():
-    from huggingface_hub import snapshot_download
-
-    return snapshot_download(model_id, local_dir=workspace_dir)
-
-
-def from_modelscope():
+def cache_complete(root: Path) -> bool:
+    if not (root / "config.json").is_file():
+        return False
+    weights = sorted(root.glob("*.safetensors")) + sorted(root.glob("*.bin"))
+    if not weights:
+        return False
     try:
-        from modelscope import snapshot_download as ms_snapshot
-    except ImportError:
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "modelscope==1.37.0"],
-            check=True,
+        from safetensors import safe_open
+    except Exception:
+        return True
+    for path in sorted(root.glob("*.safetensors")):
+        try:
+            with safe_open(path, framework="pt") as handle:
+                handle.keys()
+        except Exception as exc:
+            print(f"corrupt cache file {path}: {exc}", flush=True)
+            return False
+    return True
+
+
+def find_cached():
+    candidates = []
+    for rev in sorted((hf_home / "hub" / f"models--{org}--{name}" / "snapshots").glob("*")):
+        candidates.append(("hf", rev))
+    for base in (ms_cache / "hub" / "models", ms_cache / "models", ms_cache):
+        candidates.append(("modelscope", base / org / name))
+        for rev in sorted((base / f"{org}--{name}" / "snapshots").glob("*")):
+            candidates.append(("modelscope", rev))
+    for source, path in candidates:
+        if path.is_dir() and cache_complete(path):
+            return source, path
+    return None
+
+
+cached = find_cached()
+if cached:
+    source, snapshot = cached
+    print(f"{model_id}: using cached {source} snapshot -> {snapshot}", flush=True)
+else:
+    workspace_dir = tempfile.mkdtemp(prefix="areal-model-", dir="/tmp")
+
+    def from_hf():
+        from huggingface_hub import snapshot_download
+
+        return snapshot_download(model_id, local_dir=workspace_dir)
+
+    def from_modelscope():
+        try:
+            from modelscope import snapshot_download as ms_snapshot
+        except ImportError:
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "-q", "modelscope==1.37.0"],
+                check=True,
+            )
+            from modelscope import snapshot_download as ms_snapshot
+        ms_snapshot(model_id, local_dir=workspace_dir)
+        return workspace_dir
+
+    try:
+        snapshot = from_hf()
+        print(f"{model_id}: downloaded from HF -> {snapshot}", flush=True)
+    except Exception as e:
+        print(
+            f"HF download failed ({type(e).__name__}: {e}); trying ModelScope",
+            flush=True,
         )
-        from modelscope import snapshot_download as ms_snapshot
-    ms_snapshot(model_id, local_dir=workspace_dir)
-    return workspace_dir
-
-
-try:
-    snapshot = from_hf()
-    print(f"{model_id}: downloaded from HF -> {snapshot}", flush=True)
-except Exception as e:
-    print(
-        f"HF download failed ({type(e).__name__}: {e}); trying ModelScope",
-        flush=True,
-    )
-    snapshot = from_modelscope()
-    print(f"{model_id}: downloaded from ModelScope -> {snapshot}", flush=True)
+        snapshot = from_modelscope()
+        print(f"{model_id}: downloaded from ModelScope -> {snapshot}", flush=True)
 
 with open(os.environ["GITHUB_ENV"], "a") as fh:
     fh.write(f"AREAL_MODEL_PATH={snapshot}\n")
 print(f"AREAL_MODEL_PATH={snapshot}", flush=True)
 PY
 )
-[[ -n "${AREAL_MODEL_PATH}" ]] || {
-  echo "model resolution printed no AREAL_MODEL_PATH line" >&2
-  exit 2
-}
-
 # -------------------------------------------------------
 # 4. AIME dataset + derived config (areal-math-aime).
 # -------------------------------------------------------

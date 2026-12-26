@@ -22,7 +22,6 @@ TABLES = {
     "hf-internal-testing/dummy_image_text_data": "image text",
     "hf-internal-testing/dummy_image_class_data": "image",
     "hf-internal-testing/fill10": "image conditioning_image text",
-    "fusing/fill50k": "image conditioning_image text",
     "fusing/instructpix2pix-1000-samples": "input_image edited_image edit_prompt",
     "instruction-tuning-sd/cartoonization": "original_image cartoonized_image edit_prompt",
     "kashif/pickascore": "jpg_0 jpg_1 label_0 caption",
@@ -59,15 +58,30 @@ def check(repo, folder=None):
 
             table = pq.ParquetFile(folder / f"{split(repo)}.parquet")
             missing = set(TABLES[repo].split()) - set(table.schema_arrow.names)
-            if missing or table.metadata.num_rows < (
-                4 if repo == "fusing/fill50k" else 2
-            ):
+            # SDXL ControlNet selects range(4) before preprocessing.
+            min_rows = 4 if repo == "hf-internal-testing/fill10" else 2
+            if missing or table.metadata.num_rows < min_rows:
                 raise ValueError(f"missing columns {missing} or insufficient rows")
     except (OSError, ValueError, tarfile.TarError) as exc:
         raise RuntimeError(f"{repo} missing or invalid at {folder}: {exc}") from exc
 
 
 def prepare_table(repo, folder):
+    if repo == "kashif/pickascore":
+        # Avoid leaving a threaded Arrow scanner active at interpreter shutdown.
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from huggingface_hub import HfFileSystem
+
+        fs = HfFileSystem()
+        (path,) = fs.glob(f"datasets/{repo}/validation*.parquet")
+        with fs.open(path, "rb") as src:
+            batch = next(pq.ParquetFile(src).iter_batches(
+                batch_size=8, columns=TABLES[repo].split(), use_threads=False
+            ))
+        pq.write_table(pa.Table.from_batches([batch]), folder / "validation.parquet")
+        return
+
     from datasets import Dataset, load_dataset
     from PIL import Image
 
@@ -77,7 +91,7 @@ def prepare_table(repo, folder):
             repo, config, split=split(repo), streaming=True, trust_remote_code=False
         )
     except (ValueError, RuntimeError):
-        # Script-backed datasets (e.g. fill50k): use Hub-converted Parquet, never execute repo code.
+        # For script-backed datasets use Hub-converted Parquet without executing repo code.
         from huggingface_hub import HfApi, hf_hub_url
 
         rev = "refs/convert/parquet"

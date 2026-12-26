@@ -45,6 +45,6 @@ jobs:
       target_ref: ${{ inputs.target_ref }}
       # 52 supported entries, each also scheduled on A3 when the manifest
       # sets a3_runner and a3_image (a separate matrix; the cap applies
-      # to each). 8 keeps cold-cache model downloads from contending for
+      # to each). 2 keeps cold-cache model downloads from contending for
       # runner bandwidth.
-      max_parallel: 8
+      max_parallel: 2

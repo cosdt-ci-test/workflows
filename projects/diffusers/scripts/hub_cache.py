@@ -112,6 +112,18 @@ def validate_hub_ref(root, key):
             raise ValueError(f"unresolvable Hub revision: {root}")
 
 
+SDXL_MIXED = frozenset({"unet", "vae"})
+
+
+def fp16_components(example, key, args):
+    if key != "SDXL_MODEL_PATH" or "--variant fp16" not in args:
+        return frozenset()
+    # Textual inversion passes variant only to the UNet and VAE.
+    if example == "examples/textual_inversion/textual_inversion_sdxl.py":
+        return SDXL_MIXED
+    return SDXL_MIXED | {"text_encoder", "text_encoder_2"}
+
+
 def validate(root, key, fp16):
     validate_hub_ref(root, key)
     if key == "VGG19":
@@ -188,7 +200,7 @@ def validate(root, key, fp16):
             elif name in ("feature_extractor", "image_processor"):
                 json.loads(read(folder / "preprocessor_config.json"))
             else:
-                validate_weights(folder, fp16)
+                validate_weights(folder, name in fp16)
 
 
 def candidates(base, prefix, repo):
@@ -207,16 +219,32 @@ def candidates(base, prefix, repo):
         )
 
 
+def ms_dirs(mirror):
+    for base in dict.fromkeys((MS_MODELS, MS / "models", MS)):
+        for name in dict.fromkeys((mirror, mirror.replace(".", "___"))):
+            yield base / name
+
+
 def cached(repo, mirror):
     if mirror:
+        yield from ms_dirs(mirror)
         for base in dict.fromkeys((MS_MODELS, MS / "models", MS)):
-            for name in dict.fromkeys((mirror, mirror.replace(".", "___"))):
-                yield base / name
             yield from candidates(base, "", mirror)
     yield from candidates(HF, "models--", repo)
 
 
 def patterns(key, fp16):
+    if key == "SDXL_MODEL_PATH" and fp16:
+        allow = ["model_index.json", "scheduler/*", "tokenizer*/*"]
+        for name in ("text_encoder", "text_encoder_2", "unet", "vae"):
+            stem = (
+                "model"
+                if name.startswith("text_encoder")
+                else "diffusion_pytorch_model"
+            )
+            variant = ".fp16" if name in fp16 else ""
+            allow.extend([f"{name}/config.json", f"{name}/{stem}{variant}.safetensors"])
+        return allow, None
     if key == "VGG19":
         return ["model.safetensors"], None
     if key in COMPONENTS:
@@ -244,15 +272,8 @@ def patterns(key, fp16):
         "text_encoder_2",
         "safety_checker",
     ):
-        allow.extend(
-            [
-                component + "/config.json",
-                component + ("/*.fp16.safetensors" if fp16 else "/*"),
-            ]
-        )
-    ignore = ["*.onnx", "*.onnx_data", "*.ckpt", "*.msgpack"]
-    if not fp16:
-        ignore.append("*.fp16.*")
+        allow.append(component + "/*")
+    ignore = ["*.onnx", "*.onnx_data", "*.ckpt", "*.msgpack", "*.fp16.*"]
     if key in ("SD15_MODEL_PATH", "PIXART_MODEL_PATH", "SDXL_MODEL_PATH"):
         ignore.extend(
             f"{d}/*.bin" for d in ("unet", "vae", "text_encoder*", "transformer")
@@ -271,7 +292,33 @@ def find_local(key, fp16, repo, mirror):
     return None
 
 
-def resolve(key, fp16):
+def missing_encoders(mirror):
+    # Older runners also have a flat ModelScope cache. Complete that snapshot
+    # in place rather than downloading another copy of its fp16 UNet and VAE.
+    for root in ms_dirs(mirror):
+        if not root.is_dir():
+            continue
+        try:
+            for component in SDXL_MIXED:
+                validate_weights(root / component, True)
+            missing = []
+            for name in ("text_encoder", "text_encoder_2"):
+                folder = root / name
+                json.loads(read(folder / "config.json"))
+                if (
+                    not (folder / "model.safetensors").exists()
+                    and not (folder / "pytorch_model.bin").exists()
+                ):
+                    missing.append(f"{name}/model.safetensors")
+            if missing:
+                return root, missing
+        except Exception as exc:
+            print(f"Cannot reuse {root}: {exc}", flush=True)
+            continue
+    return None, []
+
+
+def resolve(key, fp16=frozenset()):
     repo, mirror = MODELS[key]
     root = find_local(key, fp16, repo, mirror)
     if root:
@@ -287,28 +334,37 @@ def resolve(key, fp16):
         root = find_local(key, fp16, repo, mirror)
         if root:
             return root
-        print(
-            f"Cache miss: {repo}, downloading to {MS_MODELS if mirror else HF}",
-            flush=True,
-        )
         if mirror:
             try:
                 from modelscope import snapshot_download
 
-                root = Path(
-                    snapshot_download(
-                        mirror,
-                        cache_dir=str(MS_MODELS),
-                        allow_file_pattern=allow,
-                        ignore_file_pattern=ignore,
-                    )
+                root, missing = (
+                    missing_encoders(mirror) if fp16 == SDXL_MIXED else (None, [])
                 )
+                if missing:
+                    print(f"Completing {root}: {missing}", flush=True)
+                    snapshot_download(
+                        mirror, local_dir=str(root), allow_file_pattern=missing
+                    )
+                else:
+                    print(
+                        f"Cache miss: {mirror}, downloading to {MS_MODELS}", flush=True
+                    )
+                    root = Path(
+                        snapshot_download(
+                            mirror,
+                            cache_dir=str(MS_MODELS),
+                            allow_file_pattern=allow,
+                            ignore_file_pattern=ignore,
+                        )
+                    )
                 validate(root, key, fp16)
                 return root
             except Exception as exc:
                 print(f"{mirror} unavailable: {exc}. Trying {repo}", flush=True)
         from huggingface_hub import snapshot_download
 
+        print(f"Cache miss: {repo}, downloading to {HF}", flush=True)
         root = Path(
             snapshot_download(
                 repo, cache_dir=str(HF), allow_patterns=allow, ignore_patterns=ignore
@@ -334,7 +390,7 @@ def main(example):
             if repo != MODELS[implicit][0]:
                 raise ValueError(f"Unexpected timm vgg19 weights: {repo}")
         if implicit:
-            print(f"{implicit} cached at {resolve(implicit, False)}", flush=True)
+            print(f"{implicit} cached at {resolve(implicit)}", flush=True)
         if implicit or entry["profile"] in (
             "diffusers-kandinsky",
             "diffusers-kandinsky-prior",
@@ -344,9 +400,7 @@ def main(example):
             print("TRANSFORMERS_OFFLINE=1", file=env)
         for key in MODELS:
             if any("${" + key + "}" in arg for arg in args):
-                root = resolve(
-                    key, key == "SDXL_MODEL_PATH" and "--variant fp16" in args
-                )
+                root = resolve(key, fp16_components(example, key, args))
                 print(f"{key}={root}", flush=True)
                 print(f"{key}={root}", file=env)
 

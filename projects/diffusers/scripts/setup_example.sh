@@ -151,8 +151,9 @@ install_example_stack() {
 declare -A PROFILE_PIP=(
   [diffusers-text-to-image]="deepspeed>=0.18.2"
   [diffusers-vqgan]="timm"
-  [diffusers-lcm]="webdataset braceexpand"
-  [diffusers-lcm-sdxl]="webdataset braceexpand"
+  # The LCM examples' group_by_keys_nothrow expects every item to have fname.
+  [diffusers-lcm]="webdataset==0.2.86 braceexpand"
+  [diffusers-lcm-sdxl]="webdataset==0.2.86 braceexpand"
   [diffusers-cogvideo]="decord2 imageio imageio-ffmpeg"
   [diffusers-cogvideo-i2v]="decord2 imageio imageio-ffmpeg"
   [diffusers-sdxl-full]="deepspeed>=0.18.2"

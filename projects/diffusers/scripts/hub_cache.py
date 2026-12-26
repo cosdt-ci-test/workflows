@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -71,9 +72,38 @@ def read(path):
     return path.read_text(encoding="utf-8-sig")
 
 
-def validate_weights(folder, fp16):
-    from safetensors import safe_open
+class CorruptWeights(ValueError):
+    def __init__(self, files):
+        self.files = files
+        super().__init__(f"corrupt weights: {files}")
 
+
+def check_weights(files):
+    from safetensors import SafetensorError, safe_open
+
+    bad = []
+    for path in files:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        try:
+            if path.suffix == ".safetensors":
+                with safe_open(path, framework="np") as handle:
+                    if not handle.keys():
+                        bad.append(path)
+            else:
+                with zipfile.ZipFile(path) as archive:
+                    if not archive.namelist() or archive.testzip() is not None:
+                        bad.append(path)
+        except (SafetensorError, zipfile.BadZipFile) as exc:
+            if isinstance(exc, SafetensorError) and "header" not in str(exc).lower():
+                raise
+            print(f"Invalid weight {path}: {exc}", flush=True)
+            bad.append(path)
+    if bad:
+        raise CorruptWeights(bad)
+
+
+def weight_files(folder, fp16):
     json.loads(read(folder / "config.json"))
     variant = ".fp16" if fp16 else ""
     for stem in ("diffusion_pytorch_model", "model", "pytorch_model"):
@@ -81,25 +111,17 @@ def validate_weights(folder, fp16):
             name = f"{stem}{variant}.{ext}"
             index = folder / (name + ".index.json")
             if index.exists():
-                files = {
-                    folder / x for x in json.loads(read(index))["weight_map"].values()
-                }
+                names = set(json.loads(read(index))["weight_map"].values())
+                if any(Path(x).name != x or not x.endswith("." + ext) for x in names):
+                    raise ValueError(f"invalid shard path: {index}")
+                files = {folder / x for x in names}
             elif (folder / name).is_file():
                 files = {folder / name}
             else:
                 continue
             if not files:
                 raise ValueError(f"empty index: {index}")
-            for path in files:
-                if ext == "safetensors":
-                    with safe_open(path, framework="pt") as handle:
-                        handle.keys()
-                else:
-                    # Check the central directory without rereading GB of tensor data.
-                    with zipfile.ZipFile(path) as archive:
-                        if not archive.namelist():
-                            raise ValueError(f"empty archive: {path}")
-            return
+            return files
     raise ValueError(f"missing {variant or 'default'} weights: {folder}")
 
 
@@ -128,16 +150,12 @@ def validate(root, key, fp16):
     validate_hub_ref(root, key)
     if key == "VGG19":
         # timm reads the architecture from its registry and the weights from HF.
-        from safetensors import safe_open
-
-        with safe_open(root / "model.safetensors", framework="pt") as handle:
-            if not handle.keys():
-                raise ValueError("empty VGG19 checkpoint")
+        check_weights([root / "model.safetensors"])
         return
     if key == "DDPM_CONFIG_PATH":
         json.loads(read(root / "config.json"))
     elif key in SINGLE:
-        validate_weights(root, False)
+        check_weights(weight_files(root, False))
         if key == "QWEN_MODEL_PATH":
             json.loads(read(root / "tokenizer.json"))
     else:
@@ -175,7 +193,10 @@ def validate(root, key, fp16):
             missing = set(required) - components
             if missing:
                 raise ValueError(f"missing pipeline components: {sorted(missing)}")
+        files = set()
         for name in components:
+            if Path(name).name != name or name == "..":
+                raise ValueError(f"invalid component: {name}")
             folder = root / name
             if name.startswith("tokenizer"):
                 json.loads(read(folder / "tokenizer_config.json"))
@@ -200,7 +221,8 @@ def validate(root, key, fp16):
             elif name in ("feature_extractor", "image_processor"):
                 json.loads(read(folder / "preprocessor_config.json"))
             else:
-                validate_weights(folder, name in fp16)
+                files.update(weight_files(folder, name in fp16))
+        check_weights(files)
 
 
 def candidates(base, prefix, repo):
@@ -273,7 +295,14 @@ def patterns(key, fp16):
         "safety_checker",
     ):
         allow.append(component + "/*")
-    ignore = ["*.onnx", "*.onnx_data", "*.ckpt", "*.msgpack", "*.fp16.*"]
+    ignore = [
+        "*.onnx",
+        "*.onnx_data",
+        "*.ckpt",
+        "*.msgpack",
+        "*.fp16.*",
+        "*.fp16-*.safetensors",
+    ]
     if key in ("SD15_MODEL_PATH", "PIXART_MODEL_PATH", "SDXL_MODEL_PATH"):
         ignore.extend(
             f"{d}/*.bin" for d in ("unet", "vae", "text_encoder*", "transformer")
@@ -282,14 +311,23 @@ def patterns(key, fp16):
 
 
 def find_local(key, fp16, repo, mirror):
+    damaged = (None, [])
+    snapshots = HF / ("models--" + repo.replace("/", "--")) / "snapshots"
     for root in cached(repo, mirror):
         if root.is_dir():
             try:
                 validate(root, key, fp16)
-                return root
+                return root, []
+            except CorruptWeights as exc:
+                print(f"Invalid cache {root}: {exc}", flush=True)
+                if (mirror and root in ms_dirs(mirror)) or (
+                    root.parent == snapshots
+                    and re.fullmatch(r"[0-9a-f]{40}", root.name)
+                ):
+                    damaged = (root, exc.files)
             except Exception as exc:
                 print(f"Skipping incomplete cache {root}: {exc}", flush=True)
-    return None
+    return damaged
 
 
 def missing_encoders(mirror):
@@ -300,7 +338,7 @@ def missing_encoders(mirror):
             continue
         try:
             for component in SDXL_MIXED:
-                validate_weights(root / component, True)
+                check_weights(weight_files(root / component, True))
             missing = []
             for name in ("text_encoder", "text_encoder_2"):
                 folder = root / name
@@ -318,62 +356,118 @@ def missing_encoders(mirror):
     return None, []
 
 
+def download(key, fp16, repo, mirror):
+    allow, ignore = patterns(key, fp16)
+    if mirror:
+        from modelscope import snapshot_download
+
+        root, missing = missing_encoders(mirror) if fp16 == SDXL_MIXED else (None, [])
+        if missing:
+            print(f"Completing {root}: {missing}", flush=True)
+            snapshot_download(mirror, local_dir=str(root), allow_file_pattern=missing)
+            return root
+        print(f"Cache miss: {mirror}, downloading to {MS_MODELS}", flush=True)
+        return Path(
+            snapshot_download(
+                mirror,
+                cache_dir=str(MS_MODELS),
+                allow_file_pattern=allow,
+                ignore_file_pattern=ignore,
+            )
+        )
+
+    from huggingface_hub import snapshot_download
+
+    print(f"Cache miss: {repo}, downloading to {HF}", flush=True)
+    return Path(
+        snapshot_download(
+            repo, cache_dir=str(HF), allow_patterns=allow, ignore_patterns=ignore
+        )
+    )
+
+
+def repair(root, files, repo, mirror):
+    if root.resolve() != root or any(p.parent.resolve() != p.parent for p in files):
+        raise ValueError(
+            f"Refusing to replace weights through redirected directories: {root}"
+        )
+    names = [p.relative_to(root).as_posix() for p in files]
+    print(f"Replacing damaged weights in {root}: {names}", flush=True)
+    if mirror and root in ms_dirs(mirror):
+        from modelscope import snapshot_download
+
+        # Validate replacements before atomically retiring the damaged files.
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            snapshot_download(mirror, local_dir=tmp, allow_file_pattern=names)
+            check_weights([Path(tmp) / name for name in names])
+            for name in names:
+                (Path(tmp) / name).replace(root / name)
+        return
+
+    from huggingface_hub import hf_hub_download
+
+    snapshots = HF / ("models--" + repo.replace("/", "--")) / "snapshots"
+    if root.parent != snapshots or not re.fullmatch(r"[0-9a-f]{40}", root.name):
+        raise ValueError(f"Unexpected Hub snapshot: {root}")
+    # Never unlink a shared HF blob. Force the SDK to refresh this revision only.
+    for path in files.copy():
+        name = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            hf_hub_download(
+                repo,
+                name,
+                revision=root.name,
+                cache_dir=str(HF),
+                force_download=True,
+            )
+        else:
+            # Seeded snapshots may contain regular files instead of blob links.
+            with tempfile.TemporaryDirectory(dir=root) as tmp:
+                fresh = Path(
+                    hf_hub_download(
+                        repo,
+                        name,
+                        revision=root.name,
+                        local_dir=tmp,
+                        force_download=True,
+                    )
+                )
+                check_weights([fresh])
+                fresh.replace(path)
+        files.remove(path)
+
+
 def resolve(key, fp16=frozenset()):
     repo, mirror = MODELS[key]
-    root = find_local(key, fp16, repo, mirror)
-    if root:
-        return root
-    allow, ignore = patterns(key, fp16)
-    # ModelScope 1.37 writes directly below cache_dir. Serialize fills per repo,
-    # including SDXL jobs with different variants, and recheck after waiting.
     lock = (
         (MS_MODELS if mirror else HF) / ".locks" / (repo.replace("/", "--") + ".lock")
     )
     lock.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(lock), timeout=1800):
-        root = find_local(key, fp16, repo, mirror)
-        if root:
+    # Keep every check and retry under one lock, even across SDXL variants.
+    # The job timeout bounds the wait; large downloads may exceed 30 minutes.
+    with FileLock(str(lock)):
+        root, files = find_local(key, fp16, repo, mirror)
+        if root and not files:
             return root
-        if mirror:
+        for attempt in range(1, 4):
+            print(f"Preparing {repo} (attempt {attempt}/3)", flush=True)
             try:
-                from modelscope import snapshot_download
-
-                root, missing = (
-                    missing_encoders(mirror) if fp16 == SDXL_MIXED else (None, [])
-                )
-                if missing:
-                    print(f"Completing {root}: {missing}", flush=True)
-                    snapshot_download(
-                        mirror, local_dir=str(root), allow_file_pattern=missing
-                    )
+                if files:
+                    repair(root, files, repo, mirror)
                 else:
-                    print(
-                        f"Cache miss: {mirror}, downloading to {MS_MODELS}", flush=True
-                    )
-                    root = Path(
-                        snapshot_download(
-                            mirror,
-                            cache_dir=str(MS_MODELS),
-                            allow_file_pattern=allow,
-                            ignore_file_pattern=ignore,
-                        )
-                    )
-                validate(root, key, fp16)
+                    root = download(key, fp16, repo, mirror)
+                try:
+                    validate(root, key, fp16)
+                except CorruptWeights as exc:
+                    files = exc.files
+                    raise
                 return root
             except Exception as exc:
-                print(f"{mirror} unavailable: {exc}. Trying {repo}", flush=True)
-        from huggingface_hub import snapshot_download
-        from download_progress import watch_download
-
-        print(f"Cache miss: {repo}, downloading to {HF}", flush=True)
-        with watch_download(repo, HF):
-            root = Path(
-                snapshot_download(
-                    repo, cache_dir=str(HF), allow_patterns=allow, ignore_patterns=ignore
-                )
-            )
-        validate(root, key, fp16)
-        return root
+                print(f"{repo} attempt {attempt}/3 failed: {exc}", flush=True)
+                if attempt == 3:
+                    raise
+                if not files and mirror:
+                    mirror = None
 
 
 def main(example):

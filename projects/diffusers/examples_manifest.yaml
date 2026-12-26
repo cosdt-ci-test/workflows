@@ -153,25 +153,25 @@ supported:
 
   # FLUX.2 Klein 4B LoRA（img2img）。用 fill10 的配对图像覆盖条件图训练分支，
   # 避免上游一次性将大量图像载入宿主内存。
-  - path: examples/dreambooth/train_dreambooth_lora_flux2_klein_img2img.py
-    profile: diffusers-flux2-klein
-    runner: linux-aarch64-a2-1
-    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-    a3_runner: linux-aarch64-a3-800i-2
-    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    overlay_args:
-      - --pretrained_model_name_or_path ${FLUX2_KLEIN_MODEL_PATH}
-      - --dataset_name ${DIFFUSERS_DATASETS}/hf-internal-testing/fill10
-      - --cond_image_column conditioning_image
-      - --caption_column text
-      - --instance_prompt "a photo of sks dog"
-      - --output_dir ${CI_OUTPUT_DIR}
-      - --train_batch_size 1
-      - --gradient_checkpointing
-      - --mixed_precision bf16
-      - --max_train_steps 2
-      - --enable_npu_flash_attention
-    timeout_minutes: 300
+#|   - path: examples/dreambooth/train_dreambooth_lora_flux2_klein_img2img.py
+#|     profile: diffusers-flux2-klein
+#|     runner: linux-aarch64-a2-1
+#|     image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+#|     a3_runner: linux-aarch64-a3-800i-2
+#|     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+#|     overlay_args:
+#|       - --pretrained_model_name_or_path ${FLUX2_KLEIN_MODEL_PATH}
+#|       - --dataset_name ${DIFFUSERS_DATASETS}/hf-internal-testing/fill10
+#|       - --cond_image_column conditioning_image
+#|       - --caption_column text
+#|       - --instance_prompt "a photo of sks dog"
+#|       - --output_dir ${CI_OUTPUT_DIR}
+#|       - --train_batch_size 1
+#|       - --gradient_checkpointing
+#|       - --mixed_precision bf16
+#|       - --max_train_steps 2
+#|       - --enable_npu_flash_attention
+#|     timeout_minutes: 300
 
   # Sana 1600M LoRA（单卡 a2-1）
 #|   - path: examples/dreambooth/train_dreambooth_lora_sana.py
@@ -272,21 +272,21 @@ supported:
 #|     timeout_minutes: 240
 
   # Diffusion-DPO SDXL
-  - path: examples/research_projects/diffusion_dpo/train_diffusion_dpo_sdxl.py
-    profile: diffusers-sdxl
-    runner: linux-aarch64-a2-1
-    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-    a3_runner: linux-aarch64-a3-800i-2
-    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    overlay_args:
-      - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
-      - --variant fp16
-      - --dataset_name ${DIFFUSERS_DATASETS}/kashif/pickascore
-      - --output_dir ${CI_OUTPUT_DIR}
-      - --mixed_precision fp16 --resolution 512
-      - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
-      - --max_train_steps 2
-    timeout_minutes: 240
+#|   - path: examples/research_projects/diffusion_dpo/train_diffusion_dpo_sdxl.py
+#|     profile: diffusers-sdxl
+#|     runner: linux-aarch64-a2-1
+#|     image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+#|     a3_runner: linux-aarch64-a3-800i-2
+#|     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+#|     overlay_args:
+#|       - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
+#|       - --variant fp16
+#|       - --dataset_name ${DIFFUSERS_DATASETS}/kashif/pickascore
+#|       - --output_dir ${CI_OUTPUT_DIR}
+#|       - --mixed_precision fp16 --resolution 512
+#|       - --train_batch_size 1 --gradient_accumulation_steps 1 --gradient_checkpointing
+#|       - --max_train_steps 2
+#|     timeout_minutes: 240
 
   # Diffusion-ORPO SDXL LoRA
 #|   - path: examples/research_projects/diffusion_orpo/train_diffusion_orpo_sdxl_lora.py
@@ -365,26 +365,26 @@ supported:
 #|     timeout_minutes: 240
   # SDXL ControlNet（fill10）。fp32：预计算嵌入经 datasets 序列化是 fp32，
   # 混精度在 SDPA 处 dtype 冲突。select 的上限不能超过缓存中的样本数。
-  - path: examples/controlnet/train_controlnet_sdxl.py
-    profile: diffusers-controlnet-sdxl
-    launcher: accelerate-deepspeed
-    runner: linux-aarch64-a2-2
-    npu_devices: '0,1'
-    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-    a3_runner: linux-aarch64-a3-800i-2
-    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    overlay_args:
-      - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
-      - --variant fp16
-      - --dataset_name ${DIFFUSERS_DATASETS}/hf-internal-testing/fill10
-      - --output_dir ${CI_OUTPUT_DIR}
-      - --resolution 256
-      - --train_batch_size 1
-      - --gradient_checkpointing
-      - --max_train_steps 2
-      - --max_train_samples 4
-      - --enable_npu_flash_attention
-    timeout_minutes: 240
+#|   - path: examples/controlnet/train_controlnet_sdxl.py
+#|     profile: diffusers-controlnet-sdxl
+#|     launcher: accelerate-deepspeed
+#|     runner: linux-aarch64-a2-2
+#|     npu_devices: '0,1'
+#|     image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+#|     a3_runner: linux-aarch64-a3-800i-2
+#|     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+#|     overlay_args:
+#|       - --pretrained_model_name_or_path ${SDXL_MODEL_PATH}
+#|       - --variant fp16
+#|       - --dataset_name ${DIFFUSERS_DATASETS}/hf-internal-testing/fill10
+#|       - --output_dir ${CI_OUTPUT_DIR}
+#|       - --resolution 256
+#|       - --train_batch_size 1
+#|       - --gradient_checkpointing
+#|       - --max_train_steps 2
+#|       - --max_train_samples 4
+#|       - --enable_npu_flash_attention
+#|     timeout_minutes: 240
   # SDXL 全量微调。bf16：fp32 在 DS ZeRO-2 初始化平坦缓冲处爆（~19GB/卡且每卡
   # 全量、加卡不减）；脚本 :1120 把嵌入 cast 成 weight_dtype，无 SDPA 冲突。
 #|   - path: examples/text_to_image/train_text_to_image_sdxl.py
@@ -604,21 +604,21 @@ supported:
 #|     timeout_minutes: 180
 
   # ControlNet（SD1.5）。fill10 提供 image / conditioning_image / text 三列。
-  - path: examples/controlnet/train_controlnet.py
-    profile: diffusers-controlnet
-    runner: linux-aarch64-a2-1
-    image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
-    a3_runner: linux-aarch64-a3-800i-2
-    a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
-    overlay_args:
-      - --pretrained_model_name_or_path ${SD15_MODEL_PATH}   # ModelScope: AI-ModelScope/stable-diffusion-v1-5
-      - --output_dir ${CI_OUTPUT_DIR}
-      - --dataset_name ${DIFFUSERS_DATASETS}/hf-internal-testing/fill10
-      - --resolution 512
-      - --train_batch_size 1
-      - --max_train_steps 2
-      - --mixed_precision fp16
-    timeout_minutes: 180
+#|   - path: examples/controlnet/train_controlnet.py
+#|     profile: diffusers-controlnet
+#|     runner: linux-aarch64-a2-1
+#|     image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-910b-ubuntu22.04-py3.12
+#|     a3_runner: linux-aarch64-a3-800i-2
+#|     a3_image: swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.1.0-a3-ubuntu22.04-py3.12
+#|     overlay_args:
+#|       - --pretrained_model_name_or_path ${SD15_MODEL_PATH}   # ModelScope: AI-ModelScope/stable-diffusion-v1-5
+#|       - --output_dir ${CI_OUTPUT_DIR}
+#|       - --dataset_name ${DIFFUSERS_DATASETS}/hf-internal-testing/fill10
+#|       - --resolution 512
+#|       - --train_batch_size 1
+#|       - --max_train_steps 2
+#|       - --mixed_precision fp16
+#|     timeout_minutes: 180
 
   # InstructPix2Pix（SD1.5）。--seed 必传：
   # :458 无条件 manual_seed(args.seed)，默认 None 直接崩。

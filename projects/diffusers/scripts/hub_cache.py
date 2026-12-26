@@ -363,13 +363,15 @@ def resolve(key, fp16=frozenset()):
             except Exception as exc:
                 print(f"{mirror} unavailable: {exc}. Trying {repo}", flush=True)
         from huggingface_hub import snapshot_download
+        from download_progress import watch_download
 
         print(f"Cache miss: {repo}, downloading to {HF}", flush=True)
-        root = Path(
-            snapshot_download(
-                repo, cache_dir=str(HF), allow_patterns=allow, ignore_patterns=ignore
+        with watch_download(repo, HF):
+            root = Path(
+                snapshot_download(
+                    repo, cache_dir=str(HF), allow_patterns=allow, ignore_patterns=ignore
+                )
             )
-        )
         validate(root, key, fp16)
         return root
 

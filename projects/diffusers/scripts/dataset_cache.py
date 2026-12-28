@@ -1,19 +1,13 @@
-"""Prepare the current example’s datasets on the shared volume during setup."""
+"""Read standard Hub snapshots and stage small offline inputs for this job."""
 
 import io
 import json
 import os
 import tarfile
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from uuid import uuid4
 
-from filelock import FileLock
-
-ROOT = (
-    Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser().resolve()
-    / "diffusers/datasets/v1"
-)
 VIDEO = "Wild-Heart/Disney-VideoGeneration-Dataset"
 LCM = "laion/conceptual-captions-12m-webdataset"
 # Only retain columns actually consumed by the examples. PickAScore uses validation.
@@ -36,9 +30,8 @@ def split(repo):
     return "validation" if repo == "kashif/pickascore" else "train"
 
 
-def check(repo, folder=None):
-    """Validate both existing and staged data without contacting a Hub."""
-    folder = folder or ROOT / repo
+def check(repo, folder):
+    """Validate the staged inputs before the offline training step."""
     try:
         if repo == VIDEO:
             videos = (folder / "videos.txt").read_text().splitlines()
@@ -66,71 +59,61 @@ def check(repo, folder=None):
         raise RuntimeError(f"{repo} missing or invalid at {folder}: {exc}") from exc
 
 
-def prepare_table(repo, folder):
+def prepare_table(repo, folder, snapshot):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from datasets import Dataset, Image, load_dataset
+
+    columns = TABLES[repo].split()
+    if repo == "linoyts/3d_icon":
+        images = load_dataset(
+            "imagefolder", data_dir=str(snapshot), split="train", streaming=True
+        )
+        rows = [
+            {"image": row["image"].convert("RGB"), "prompt": row["prompt"]}
+            for row in images.take(8)
+        ]
+        sample = Dataset.from_list(rows)
+    else:
+        # Read one local batch without a background scanner at interpreter exit.
+        path = next(
+            p for p in snapshot.glob(pattern(repo)) if p.is_file() and p.stat().st_size
+        )
+        with pq.ParquetFile(path) as source:
+            batch = next(
+                source.iter_batches(
+                    batch_size=64 if repo == "Salesforce/wikitext" else 8,
+                    use_threads=False,
+                )
+            )
+        sample = Dataset(pa.Table.from_batches([batch])).select_columns(columns)
+        # Raw Hub shards can lack the image feature declared in the dataset card.
+        for name in columns:
+            if name == "img" or name.endswith("image"):
+                sample = sample.cast_column(name, Image())
+        if repo == "Salesforce/wikitext":
+            sample = sample.filter(lambda row: bool(row["text"].strip())).select(
+                range(8)
+            )
+    sample.to_parquet(folder / f"{split(repo)}.parquet")
+
+
+def pattern(repo):
     if repo == "kashif/pickascore":
-        # Avoid leaving a threaded Arrow scanner active at interpreter shutdown.
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-        from huggingface_hub import HfFileSystem
-
-        fs = HfFileSystem()
-        (path,) = fs.glob(f"datasets/{repo}/validation*.parquet")
-        with fs.open(path, "rb") as src:
-            batch = next(pq.ParquetFile(src).iter_batches(
-                batch_size=8, columns=TABLES[repo].split(), use_threads=False
-            ))
-        pq.write_table(pa.Table.from_batches([batch]), folder / "validation.parquet")
-        return
-
-    from datasets import Dataset, load_dataset
-    from PIL import Image
-
-    config = "wikitext-2-raw-v1" if repo == "Salesforce/wikitext" else None
-    try:
-        stream = load_dataset(
-            repo, config, split=split(repo), streaming=True, trust_remote_code=False
-        )
-    except (ValueError, RuntimeError):
-        # For script-backed datasets use Hub-converted Parquet without executing repo code.
-        from huggingface_hub import HfApi, hf_hub_url
-
-        rev = "refs/convert/parquet"
-        paths = HfApi().list_repo_files(repo, repo_type="dataset", revision=rev)
-        prefix = f"{config or 'default'}/{split(repo)}/"
-        first = next(
-            (
-                p
-                for p in sorted(paths)
-                if p.startswith(prefix) and p.endswith(".parquet")
-            ),
-            None,
-        )
-        if not first:
-            raise ValueError(f"No converted Parquet file for {repo} under {prefix}")
-        url = hf_hub_url(repo, first, repo_type="dataset", revision=rev)
-        stream = load_dataset("parquet", data_files=url, split="train", streaming=True)
-
-    rows = []
-    for item in stream:
-        row = {k: item[k] for k in TABLES[repo].split()}
-        if config and not row["text"].strip():
-            continue
-        for key, value in row.items():
-            if isinstance(value, Image.Image):
-                # Detach PIL filenames from the SDK cache.
-                row[key] = value.convert("RGB")
-        rows.append(row)
-        if len(rows) == 8:
-            break
-    if not rows:
-        raise ValueError(f"No usable rows in {repo}")
-    Dataset.from_list(rows).to_parquet(folder / f"{split(repo)}.parquet")
+        return "validation*.parquet"
+    if repo == "Salesforce/wikitext":
+        return "wikitext-2-raw-v1/train-00000*.parquet"
+    return "**/train-00000*.parquet"
 
 
-def prepare_video(folder):
+def prepare_video(folder, snapshot):
     from huggingface_hub import hf_hub_download
 
     def fetch(name):
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ValueError(f"Invalid video path: {name}")
+        if snapshot and (snapshot / name).is_file():
+            return snapshot / name
         return Path(hf_hub_download(VIDEO, name, repo_type="dataset"))
 
     names = fetch("videos.txt").read_text().splitlines()[:4]
@@ -141,21 +124,30 @@ def prepare_video(folder):
     (folder / "prompt.txt").write_text("\n".join(captions) + "\n")
 
 
-def prepare_lcm(folder):
+@contextmanager
+def lcm_source(snapshot):
+    if snapshot:
+        with (snapshot / "data/00000.tar").open("rb") as src:
+            yield src
+        return
+    # Avoid downloading the full 1 GB shard just to extract eight records.
     import requests
+
+    url = f"https://www.modelscope.cn/datasets/{LCM}/resolve/master/data/00000.tar"
+    with requests.get(url, stream=True, timeout=120) as response:
+        response.raise_for_status()
+        yield response.raw
+
+
+def prepare_lcm(folder, snapshot):
     from PIL import Image
 
     # ResampledShards loops over this local tar. Keep only samples passing SDXL's size filter.
-    url = f"https://www.modelscope.cn/datasets/{LCM}/resolve/master/data/00000.tar"
-    with (
-        requests.get(url, stream=True, timeout=120) as response,
-        tarfile.open(folder / "00000.tar", "w") as out,
-    ):
-        response.raise_for_status()
+    with lcm_source(snapshot) as raw, tarfile.open(folder / "00000.tar", "w") as out:
         sample = {}
         previous = None
         count = 0
-        with tarfile.open(fileobj=response.raw, mode="r|*") as src:
+        with tarfile.open(fileobj=raw, mode="r|*") as src:
             for member in src:
                 key, _, ext = member.name.rpartition(".")
                 if key != previous:
@@ -187,44 +179,52 @@ def prepare_lcm(folder):
             raise ValueError("not enough eligible LCM samples")
 
 
-def ensure(repo):
-    target = ROOT / repo
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # Concurrent A2/A3 matrix jobs must not publish overlapping partial files.
-    with FileLock(str(target) + ".lock", timeout=1800):
-        if target.exists():
-            try:
-                check(repo)
-                print(f"Using cached dataset: {target}", flush=True)
-                return
-            except RuntimeError as exc:
-                print(f"Rebuilding invalid dataset: {exc}", flush=True)
-        print(f"Preparing {repo} -> {target}", flush=True)
-        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-            stage = Path(tmp) / "data"
-            stage.mkdir()
-            if repo == VIDEO:
-                prepare_video(stage)
-            elif repo == LCM:
-                prepare_lcm(stage)
-            else:
-                prepare_table(repo, stage)
-            check(repo, stage)
-            # Preserve invalid data for diagnosis. Never remove a shared cache on failure.
-            if target.exists():
-                target.rename(target.with_name(f".{target.name}.invalid-{uuid4().hex}"))
-            stage.rename(target)
+def source(repo, snapshots):
+    from huggingface_hub import snapshot_download
+
+    if repo == VIDEO:
+        patterns = ["videos.txt", "prompt.txt"]
+    elif repo == LCM:
+        patterns = ["data/00000.tar"]
+    elif repo == "linoyts/3d_icon":
+        patterns = ["metadata.jsonl", "*.jpg"]
+    else:
+        patterns = [pattern(repo)]
+    for root in snapshots:
+        if all(
+            any(p.is_file() and p.stat().st_size for p in root.glob(glob))
+            for glob in patterns
+        ):
+            print(f"Using cached dataset: {root}", flush=True)
+            return root
+    if repo in (VIDEO, LCM):
+        return None
+    print(f"Downloading {repo} into the Hugging Face Hub cache", flush=True)
+    return Path(snapshot_download(repo, repo_type="dataset", allow_patterns=patterns))
 
 
-def prepare(args):
+def prepare(args, snapshots):
     prefix = "${DIFFUSERS_DATASETS}/"
     needed = {
         arg.split(prefix, 1)[1].removesuffix("/00000.tar")
         for arg in args
         if prefix in arg
     }
+    if not needed:
+        return None
+    # Only derived files live in the job workspace. SDK caches retain their native layout.
+    root = Path(tempfile.mkdtemp(prefix="example-", dir=os.environ["GITHUB_WORKSPACE"]))
     for repo in sorted(needed):
         if repo not in SOURCES:
             raise ValueError(f"Unknown dataset: {repo}")
-        ensure(repo)
-    return bool(needed)
+        folder = root / repo
+        folder.mkdir(parents=True)
+        snapshot = source(repo, snapshots(repo))
+        if repo == VIDEO:
+            prepare_video(folder, snapshot)
+        elif repo == LCM:
+            prepare_lcm(folder, snapshot)
+        else:
+            prepare_table(repo, folder, snapshot)
+        check(repo, folder)
+    return root

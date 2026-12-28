@@ -39,7 +39,7 @@ scan:
     - examples/discrete_diffusion/sample_llada2.py
 
 supported:
-  # setup 按需下载真实数据子集到共享卷，运行阶段只读本地路径。
+  # setup 优先复用标准 Hub 快照，在任务工作区生成小样本供离线训练。
 
   # FLUX.2 Klein 4B LoRA（t2i）。传 --enable_npu_flash_attention 走
   # transformer.set_attention_backend("_native_npu")；模型非 gated，setup 预下 ~15GB。
@@ -540,7 +540,7 @@ supported:
       - --mixed_precision no
     timeout_minutes: 180
 
-  # CogVideoX-2b LoRA。模型 ModelScope 预下；读取共享卷上的 Disney 视频。
+  # CogVideoX-2b LoRA。模型 ModelScope 预下；读取准备阶段生成的 Disney 视频样本。
   # 默认 480x720/49 帧在 29.5GB 卡上 OOM，压到 256x256/9 帧（(n-1)%4==0 约束）。
   - path: examples/cogvideo/train_cogvideox_lora.py
     profile: diffusers-cogvideo

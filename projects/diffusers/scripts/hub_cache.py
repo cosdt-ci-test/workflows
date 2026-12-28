@@ -476,8 +476,11 @@ def main(example):
     (entry,) = (e for e in entries if e["path"] == example)
     args = entry["overlay_args"]
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-        if dataset_cache.prepare(args):
-            print(f"DIFFUSERS_DATASETS={dataset_cache.ROOT}", file=env)
+        inputs = dataset_cache.prepare(
+            args, lambda repo: candidates(HF, "datasets--", repo)
+        )
+        if inputs:
+            print(f"DIFFUSERS_DATASETS={inputs}", file=env)
         implicit = IMPLICIT.get(entry["profile"])
         if implicit == "VGG19":
             from timm.models import get_pretrained_cfg

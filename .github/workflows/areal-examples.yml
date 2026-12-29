@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 on:
+  # Daily at 05:05 Beijing time (21:05 UTC).
   schedule:
     - cron: '5 21 * * *'
   workflow_dispatch:
@@ -38,4 +39,5 @@ jobs:
       project: areal
       upstream_repo: areal-project/AReaL
       target_ref: ${{ inputs.target_ref }}
+      # A2 and A3 each run one example at a time.
       max_parallel: 1

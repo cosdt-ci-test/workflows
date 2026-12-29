@@ -13,6 +13,9 @@ TARGET_ROOT="${TARGET_ROOT:?TARGET_ROOT is required}"
 LAUNCH_PATH="$TARGET_ROOT/$EXAMPLE_REL"
 [[ -f "$LAUNCH_PATH" ]] || { echo "no such example: $LAUNCH_PATH" >&2; exit 2; }
 
+# Model and dataset paths were resolved during setup, including the tau2 user simulator.
+export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+
 if command -v python3 >/dev/null 2>&1; then
   PYTHON=python3
 else
@@ -33,12 +36,17 @@ if items in (None, ''):
     raise SystemExit(0)
 tokens = []
 for item in items:
-    tokens.extend(shlex.split(os.path.expandvars(item), posix=True))
+    for token in shlex.split(item, posix=True):
+        value = os.path.expandvars(token)
+        if '${' in value:
+            raise SystemExit(f"Unresolved overlay variable: {token}")
+        tokens.append(value)
 print(' '.join(shlex.quote(token) for token in tokens))
 PY
 }
 
-eval "EXTRA_ARGS=( $(expand_overlay) )"
+overlay=$(expand_overlay)
+eval "EXTRA_ARGS=( $overlay )"
 echo "running $LAUNCH_PATH with ${#EXTRA_ARGS[@]} overlay args"
 if ((${#EXTRA_ARGS[@]})); then
   printf 'overlay arg: %q\n' "${EXTRA_ARGS[@]}"

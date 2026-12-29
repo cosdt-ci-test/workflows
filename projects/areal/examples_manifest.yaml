@@ -534,8 +534,9 @@ unsupported:
   # loss 聚合硬编码 fp64（functional.py:840-846，dpo_pair_logratios；docstring 载明
   # 有意设计，需上游参数化），Ascend 不支持
   - examples/alignment/hhrlhf_dpo.py
-  # reward_fn 以函数对象传入，过 RPC 时 JSON 序列化失败（正常条目传"点路径"字符串）
+  # reward_fn 传入了函数对象，RPC 请求无法将其序列化为 JSON
   - examples/vlm_npu/virl39k_grpo.py
+  - examples/vlm_npu/geometry3k_grpo.py
   # 入口硬编码 LocalScheduler(experiment_name=..., trial_name=..., gpu_devices=[])，
   # 不传 fileroot 也不传 log_dir，local.py:170 断言必炸；CLI 仅 --admin-api-key、
   # LocalScheduler 无环境变量兜底，无 overlay 出口（README 的 Quick Start 与
@@ -613,11 +614,6 @@ unsupported:
   - examples/vlm/pixel_reasoner.py
   # Daytona 云沙箱评分示例，需 DAYTONA_API_KEY（见 README），CI 无外部服务
   - examples/sandbox_daytona/reward_example.py
-
-  # ===== 可看护但重复（与已看护用例同链路，不单列省 CI）=====
-  # 副本现带 virl39k 同款 RPC bug（见上），修好后仍与正主重复
-  - examples/vlm_npu/geometry3k_grpo.py  # examples/vlm/geometry3k_grpo.py
-
 
   # ===== 不可看护的用例=====
   # 上游自测与 pytest 基础设施（scaffolding/tests、tir/tests），非可守卫 example。

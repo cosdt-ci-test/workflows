@@ -39,5 +39,5 @@ jobs:
       project: areal
       upstream_repo: areal-project/AReaL
       target_ref: ${{ inputs.target_ref }}
-      # A2 and A3 each run one example at a time.
-      max_parallel: 1
+      # The A2 and A3 matrices each apply this limit.
+      max_parallel: 4

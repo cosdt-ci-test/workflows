@@ -27,7 +27,8 @@ scan:
 # - scheduler.type=null 的 yaml（math 系）必须补 scheduler.type=local。
 # - norm：reward=group + adv=batch 实测可过；reward/adv 为 batch 级的需加
 #   mean_level=null（HCCL 不支持 float64 allreduce）。
-# - setup_timeout=600 兜底数据集在线冷下载（HF_ENDPOINT=hf-mirror.com）。
+# - setup 校验共享缓存，单个缺失或损坏文件达到 1200 MB 时通过 sync-tools 预载。
+# - 训练阶段离线读取模型和数据集，setup_timeout 仅用于数据服务初始化。
 # - rollout.setup_timeout 默认仅 300s，vLLM-Ascend 多模态 server 预热（mm
 #   processor warmup + tokenizer 深拷贝）在慢机上会超，RL 条目统一
 #   +rollout.setup_timeout=1800 兜底。
@@ -57,7 +58,7 @@ supported:
       - +total_train_steps=2
       - +train_dataset.setup_timeout=600
       - +valid_dataset.setup_timeout=600
-    timeout_minutes: 90
+    timeout_minutes: 180
   # tau2-bench 客服多轮 RL（保留真实 UserSimulator，solo_mode=false）：用户侧由
   # run_example 在另一张卡拉本地 vLLM（同一份 Qwen3-1.7B 权重、多 served-model-name
   # 别名吸收 econfig.user_llm 的 litellm 命名），econfig.user_llm_base_url 指过去；
@@ -151,7 +152,7 @@ supported:
   #     - +valid_dataset.setup_timeout=600
   #     - +total_train_steps=1
   #   timeout_minutes: 150
-  # GSM8K SFT（纯 FSDP，无 rollout）
+  # GSM8K SFT 读取缓存快照中的 main 训练集和测试集。
   - path: examples/math/gsm8k_sft.py
     profile: areal-math-sft
     runner: linux-aarch64-a2-2
@@ -166,7 +167,9 @@ supported:
       - actor.backend=fsdp:d2p1t1
       - actor.path=${AREAL_MODEL_PATH}
       - train_dataset.batch_size=4
+      - train_dataset.path=${AREAL_GSM8K_PATH}
       - valid_dataset.batch_size=4
+      - valid_dataset.path=${AREAL_GSM8K_PATH}
       - +train_dataset.setup_timeout=600
       - +valid_dataset.setup_timeout=600
       - +total_train_steps=2

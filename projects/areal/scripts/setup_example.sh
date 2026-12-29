@@ -105,7 +105,15 @@ pip_aliyun() {
 }
 
 shallow_clone() {
-  git clone --depth 1 --branch "$2" "$1" "$3"
+  local attempt
+  for attempt in 1 2 3; do
+    git clone --depth 1 --branch "$2" "$1" "$3" && return 0
+    if (( attempt < 3 )); then
+      echo "Clone failed for $1 ($attempt/3), retrying in 60s" >&2
+      sleep 60
+    fi
+  done
+  return 1
 }
 
 # Tarball fetch with a long budget and one resume retry: the zeroclaw
@@ -118,12 +126,20 @@ fetch_tarball() {
     || { echo "failed to download $1" >&2; exit 2; }
 }
 
+# Validate the shared assets before compiling the vLLM stack. Only setup may fetch them.
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+python3 "$SCRIPT_DIR/hub_cache.py" "$MODEL_ID" "$PROFILE"
+AREAL_MODEL_PATH=$(sed -n 's/^AREAL_MODEL_PATH=//p' "$GITHUB_ENV" | tail -n 1)
+[[ -d "$AREAL_MODEL_PATH" ]] || { echo "Missing model path" >&2; exit 2; }
+
 # -------------------------------------------------------
 # 1. Install the AReaL source under test.
 # The official image ships its own copy of AReaL, but we need to use
 # the checked-out TARGET_ROOT version because it may contain fixes.
 # -------------------------------------------------------
-command -v uv >/dev/null 2>&1 || pip install -q uv
+export PIP_INDEX_URL="${FALLBACK_PIP_INDEX:-https://mirrors.aliyun.com/pypi/simple}"
+export UV_DEFAULT_INDEX="$PIP_INDEX_URL"
+command -v uv >/dev/null 2>&1 || python3 -m pip install -q uv
 uv pip install --no-deps -e "$TARGET_ROOT" --system
 
 # -------------------------------------------------------
@@ -199,7 +215,7 @@ python -c "import torch, torch_npu, vllm; assert vllm.__version__ == '0.22.1', v
 
 # -------------------------------------------------------
 # 1c. hermes profile: the agent runtime package. The model is the
-# standard Qwen2.5-1.5B-Instruct (downloaded by section 3); hermes-agent
+# standard Qwen2.5-1.5B-Instruct (prepared in the shared cache); hermes-agent
 # itself is model-agnostic - it drives whatever OpenAI-compatible endpoint
 # the rollout engine serves. The Agent Service imports
 # examples.hermes.hermes.HermesAgent from the target checkout.
@@ -357,76 +373,6 @@ echo "USE_OPTIMIZED_MODEL=0" >> "$GITHUB_ENV"
 echo "AREAL_ALLOW_DEFAULT_ADMIN_KEY=1" >> "$GITHUB_ENV"
 
 # -------------------------------------------------------
-# 3. Pre-download Model & Dataset (using image's native tools)
-# -------------------------------------------------------
-# No local fixtures and no shared-cache dependency (cache-seed is NOT used):
-# the dataset is fetched online at train time (`load_dataset`, inside the data
-# service), and the model is downloaded fresh on every run - HF mirror first,
-# ModelScope (魔搭) fallback - into the per-run workspace. HF_ENDPOINT is
-# exported through GITHUB_ENV so the run-example step (and any later
-# load_dataset) inherits it.
-export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
-echo "HF_ENDPOINT=${HF_ENDPOINT}" >> "$GITHUB_ENV"
-export AREAL_MODEL_ID="$MODEL_ID"
-
-# The resolved path is captured into the AREAL_MODEL_PATH shell variable (tee
-# keeps the diagnostics streaming into the job log) and written to GITHUB_ENV
-# for the run step. Later sections of this script - countdown's tokenizer
-# (section 6) and the scaffolding model alias (section 9) - consume it, so it
-# must be the real on-disk download dir.
-AREAL_MODEL_PATH=$(python3 <<'PY' | tee /dev/stderr | sed -n 's/^AREAL_MODEL_PATH=//p' | tail -n 1
-import os
-import subprocess
-import sys
-
-model_id = os.environ["AREAL_MODEL_ID"]
-workspace_dir = os.path.join(
-    os.environ["GITHUB_WORKSPACE"], "areal_models", model_id.split("/")[-1]
-)
-os.makedirs(workspace_dir, exist_ok=True)
-
-
-def from_hf():
-    from huggingface_hub import snapshot_download
-
-    return snapshot_download(model_id, local_dir=workspace_dir)
-
-
-def from_modelscope():
-    try:
-        from modelscope import snapshot_download as ms_snapshot
-    except ImportError:
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "modelscope==1.37.0"],
-            check=True,
-        )
-        from modelscope import snapshot_download as ms_snapshot
-    ms_snapshot(model_id, local_dir=workspace_dir)
-    return workspace_dir
-
-
-try:
-    snapshot = from_hf()
-    print(f"{model_id}: downloaded from HF -> {snapshot}", flush=True)
-except Exception as e:
-    print(
-        f"HF download failed ({type(e).__name__}: {e}); trying ModelScope",
-        flush=True,
-    )
-    snapshot = from_modelscope()
-    print(f"{model_id}: downloaded from ModelScope -> {snapshot}", flush=True)
-
-with open(os.environ["GITHUB_ENV"], "a") as fh:
-    fh.write(f"AREAL_MODEL_PATH={snapshot}\n")
-print(f"AREAL_MODEL_PATH={snapshot}", flush=True)
-PY
-)
-[[ -n "${AREAL_MODEL_PATH}" ]] || {
-  echo "model resolution printed no AREAL_MODEL_PATH line" >&2
-  exit 2
-}
-
-# -------------------------------------------------------
 # 4. AIME dataset + derived config (areal-math-aime).
 # -------------------------------------------------------
 # areal/dataset/aime.py loads <path>/aime_train.parquet and
@@ -438,27 +384,24 @@ PY
 # RLVRWorkflow, not an agent workflow). The generated config is exposed to
 # overlay args via AREAL_AIME_CONFIG.
 if [[ "$AIME_PREP" == 1 ]]; then
-python3 <<'PY'
+PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import os
 
 import pandas as pd
 import yaml
-from huggingface_hub import hf_hub_download
+from hub_cache import resolve
 
 workspace = os.environ["GITHUB_WORKSPACE"]
 target_root = os.environ["TARGET_ROOT"]
 aime_dir = os.path.join(workspace, "areal_data", "aime")
 os.makedirs(aime_dir, exist_ok=True)
 
-# hf_hub_download honors HF_ENDPOINT (mirror) set in section 3.
 for repo, dst in [
     ("MathArena/aime_2025", "aime_train.parquet"),
     ("MathArena/aime_2026", "aime_test.parquet"),
 ]:
-    src = hf_hub_download(
-        repo_id=repo, repo_type="dataset",
-        filename="data/train-00000-of-00001.parquet",
-    )
+    filename = "data/train-00000-of-00001.parquet"
+    src = resolve(repo, [filename]) / filename
     df = pd.read_parquet(src).rename(columns={"problem": "question"})
     df = df[["question", "answer"]]
     df.to_parquet(os.path.join(aime_dir, dst))
@@ -488,21 +431,12 @@ fi
 # repo id, which would fail with FileNotFoundError. Pre-download the public
 # AReaL-boba-106k.jsonl and expose its local path via AREAL_BOBA_DATA.
 if [[ "$BOBA_PREP" == 1 ]]; then
-python3 <<'PY'
+PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import os
-import shutil
+from hub_cache import resolve
 
-from huggingface_hub import hf_hub_download
-
-src = hf_hub_download(
-    repo_id="inclusionAI/AReaL-boba-Data", repo_type="dataset",
-    filename="AReaL-boba-106k.jsonl",
-)
-dst = os.path.join(
-    os.environ["GITHUB_WORKSPACE"], "areal_data", "boba", "AReaL-boba-106k.jsonl"
-)
-os.makedirs(os.path.dirname(dst), exist_ok=True)
-shutil.copyfile(src, dst)
+filename = "AReaL-boba-106k.jsonl"
+dst = resolve("inclusionAI/AReaL-boba-Data", [filename]) / filename
 with open(os.environ["GITHUB_ENV"], "a") as fh:
     fh.write(f"AREAL_BOBA_DATA={dst}\n")
 print(f"downloaded boba dataset to {dst}", flush=True)
@@ -517,7 +451,7 @@ fi
 # default train_dataset.path=data/countdown/qwen/train_e.jsonl expects them
 # (run_example.sh also cds to TARGET_ROOT). The default generation size is
 # 500k samples; 32/8 is plenty for the 1-step smoke. The tokenizer comes
-# from the model predownloaded in section 3, so generation is offline.
+# from the cached model, so generation is offline.
 if [[ "$COUNTDOWN_PREP" == 1 ]]; then
   MODEL_DIR="$AREAL_MODEL_PATH"
   mkdir -p "$TARGET_ROOT/data/countdown/qwen"
@@ -531,28 +465,17 @@ fi
 # Anthropic/hh-rlhf is public (NOT gated), but its jsonl.gz files live in
 # per-subset subdirectories (harmless-base/, helpful-base/, ...), so the
 # upstream loader's load_dataset(path, split=...) without a config name
-# fails with a multi-config error. Work around it boba-style: download the
-# harmless-base subset online (via HF_ENDPOINT mirror) into a flat local
-# dir; load_dataset(<dir>, split="train"/"test") then infers splits from
-# the file names. Exposed to overlay args via AREAL_HHRLHF_DATA.
+# fails with a multi-config error. Point load_dataset at the cached harmless-base directory.
 # NOTE: the dir is deliberately named "hh-rlhf" 鈥?areal's dataset dispatch
 # matches the literal substring "hh-rlhf" in the path; a dir named
 # "hhrlhf" falls through to the load_from_disk fallback and errors out.
 if [[ "$HHRLHF_PREP" == 1 ]]; then
-python3 <<'PY'
+PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import os
-import shutil
+from hub_cache import resolve
 
-from huggingface_hub import hf_hub_download
-
-dst_dir = os.path.join(os.environ["GITHUB_WORKSPACE"], "areal_data", "hh-rlhf")
-os.makedirs(dst_dir, exist_ok=True)
-for filename in ("train.jsonl.gz", "test.jsonl.gz"):
-    src = hf_hub_download(
-        repo_id="Anthropic/hh-rlhf", repo_type="dataset",
-        filename=f"harmless-base/{filename}",
-    )
-    shutil.copyfile(src, os.path.join(dst_dir, filename))
+files = ["harmless-base/train.jsonl.gz", "harmless-base/test.jsonl.gz"]
+dst_dir = resolve("Anthropic/hh-rlhf", files) / "harmless-base"
 with open(os.environ["GITHUB_ENV"], "a") as fh:
     fh.write(f"AREAL_HHRLHF_DATA={dst_dir}\n")
 print(f"prepared hh-rlhf harmless-base at {dst_dir}", flush=True)
@@ -574,7 +497,6 @@ fi
 # Fixture pin (GAIR-NLP/ToRL @ main): train.parquet blob 57bd7d5d (6035244
 # bytes), test.parquet blob e8ca20fd (51798 bytes).
 if [[ "$TORL_PREP" == 1 ]]; then
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   TORL_FIXTURE="$SCRIPT_DIR/../fixtures"
   for f in train.parquet test.parquet; do
     [[ -s "$TORL_FIXTURE/$f" ]] || {
@@ -623,14 +545,17 @@ fi
 # absolute slice train[:200] downloads only the first shard (~0.5GB of the
 # 10.4GB), and the parquet keeps the HF feature metadata so images stay PIL.
 if [[ "$CLEVR_SUBSET_PREP" == 1 ]]; then
-python3 <<'PY'
+PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import os
 
 from datasets import load_dataset
+from hub_cache import resolve
 
 dst = os.path.join(os.environ["GITHUB_WORKSPACE"], "areal_data", "clevr_count_70k")
 os.makedirs(dst, exist_ok=True)
-ds = load_dataset("BUAADreamer/clevr_count_70k", split="train[:200]")
+filename = "data/train-00000-of-00021.parquet"
+shard = resolve("BUAADreamer/clevr_count_70k", [filename]) / filename
+ds = load_dataset("parquet", data_files={"train": str(shard)}, split="train[:200]")
 ds.to_parquet(os.path.join(dst, "train.parquet"))
 with open(os.environ["GITHUB_ENV"], "a") as fh:
     fh.write(f"AREAL_CLEVR_SUBSET_DIR={dst}\n")

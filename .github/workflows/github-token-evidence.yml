@@ -1,0 +1,160 @@
+name: GitHub token release evidence
+
+on:
+  push:
+    branches: [test/github-token-evidence]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'cosdt-ci-test/workflows' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Compare latest releases and simulate the Release path of PR 355
+        shell: python
+        env:
+          TOKEN: ${{ github.token }}
+          BUILTIN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          import http.client
+          import json
+          import os
+          import re
+          from datetime import datetime, timezone
+          from typing import NamedTuple
+
+          repos = ("linkedin/Liger-Kernel", "linkedin/ambry",
+                   "kvcache-ai/ktransformers", "kvcache-ai/Mooncake")
+          token = os.environ.pop("TOKEN")
+          matched = bool(token) and token == os.environ.pop("BUILTIN")
+          run = (f"https://github.com/cosdt-ci-test/workflows/actions/runs/"
+                 f"{os.environ['GITHUB_RUN_ID']}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']}")
+          ip_phrase = re.compile(r"\borganization has an IP allow list enabled\b", re.I | re.ASCII)
+          ip_keywords = "keywords: organization + IP allow list"
+          version = re.compile(r"v?[0-9]{1,5}(?:\.[0-9]{1,5}){1,2}"
+                               r"(?:[.-]?(?:rc|alpha|beta|post|dev)[0-9]{0,4})?")
+          lines = [
+              "### #355 Release path simulation",
+              "GET `https://api.github.com/repos/{owner}/{repo}/releases/latest`",
+              "",
+              f"[Run]({run}) · {datetime.now(timezone.utc).isoformat(timespec='seconds')} · `{os.environ['GITHUB_SHA']}`",
+              "", f"Nonempty github.token == secrets.GITHUB_TOKEN: {matched}", "",
+              "| Repo | Mode | HTTP | Evidence | Tag | Remaining | Retry-After (s) |",
+              "|---|---|---|---|---|---|---|",
+          ]
+
+          class Result(NamedTuple):
+              status: int
+              evidence: str
+              tag: str = "-"
+              remaining: str = "-"
+              retry: str = "-"
+              request_id: str = "-"
+
+          def number(value):
+              return value if re.fullmatch(r"[0-9]{1,8}", value) else "-"
+
+          def fetch(repo, auth):
+              # A fresh connection sends no cookies, reads no netrc and never follows redirects.
+              conn = http.client.HTTPSConnection("api.github.com", timeout=10)
+              headers = {"User-Agent": "github-token-evidence", "Accept": "application/vnd.github+json"}
+              if auth:
+                  headers["Authorization"] = f"Bearer {token}"
+              try:
+                  conn.request("GET", f"/repos/{repo}/releases/latest", headers=headers)
+                  response = conn.getresponse()
+                  status = response.status
+                  remaining = number(response.getheader("X-RateLimit-Remaining", ""))
+                  retry = response.getheader("Retry-After", "")
+                  request_id = response.getheader("X-GitHub-Request-Id", "")
+                  if not re.fullmatch(r"[0-9A-Fa-f]{4}(?::[0-9A-Fa-f]{1,8}){3}:[0-9A-Fa-f]{8}", request_id):
+                      request_id = "-"
+                  read_error = False
+                  try:
+                      data = json.loads(response.read(2_000_000))
+                  except (OSError, http.client.HTTPException):
+                      read_error, data = True, {}
+                  except (ValueError, RecursionError):
+                      data = {}
+              except (OSError, http.client.HTTPException):
+                  return Result(0, "transport")
+              finally:
+                  conn.close()
+
+              if not isinstance(data, dict):
+                  data = {}
+              message = data.get("message")
+              message = message if isinstance(message, str) else ""
+              lower = message.lower()
+              tag = "-"
+              if status == 429 or (status == 403 and
+                      (retry or remaining == "0" or "rate limit" in lower)):
+                  evidence = "rate-limit"
+              elif read_error:
+                  evidence = "transport"
+              elif status == 403 and (match := ip_phrase.search(message)):
+                  evidence = f'"{match.group()}"'
+              elif (status == 403 and re.search(r"\borganization\b", lower)
+                    and re.search(r"\bip allow ?list\b", lower)):
+                  evidence = ip_keywords
+              elif status != 200:
+                  evidence = "HTTP error"
+              else:
+                  # Only display version-shaped tags, never arbitrary response text.
+                  value = data.get("tag_name")
+                  evidence = "missing/invalid tag"
+                  if isinstance(value, str) and version.fullmatch(value):
+                      tag, evidence = value, "OK"
+              return Result(status, evidence, tag, remaining, number(retry), request_id)
+
+          stopped = set()
+
+          def probe(repo, mode, skip=False):
+              auth = mode == "github.token"
+              result = Result(0, "skipped (rate-limit)") if skip or auth in stopped else fetch(repo, auth)
+              if result.evidence == "rate-limit" or result.remaining == "0":
+                  stopped.add(auth)
+              if result.request_id != "-":
+                  print(f"{repo} {mode} X-GitHub-Request-Id: {result.request_id}")
+              lines.append(f"| {repo} | {mode} | {result.status or '-'} | {result.evidence} | "
+                           f"{result.tag} | {result.remaining} | {result.retry} |")
+              return result
+
+          def verdict(auth, anon):
+              if auth.tag != "-":
+                  return "Not reproduced (authenticated success)"
+              if "rate-limit" in auth.evidence or "rate-limit" in anon.evidence:
+                  return "Inconclusive (rate limit)"
+              if auth.status == 403 and (auth.evidence == ip_keywords or ip_phrase.search(auth.evidence)):
+                  if anon.status == 200 and anon.tag != "-":
+                      return "Reproduced and recovered"
+                  return "Organization IP block observed, fallback failed"
+              if any(r.evidence in ("transport", "missing/invalid tag") for r in (auth, anon)):
+                  return "Inconclusive (transport or invalid data)"
+              return "Not reproduced (no matching organization IP block)"
+
+          selections = []
+          outcome = "Inconclusive (token check failed, no requests sent)"
+          if matched:
+              for repo in repos:
+                  auth = probe(repo, "github.token")
+                  # PR 355 branches on HTTP status, even when a 200 has no usable tag.
+                  fallback = auth.status != 200
+                  mode = "fallback" if fallback else "control"
+                  anon = probe(repo, f"anonymous ({mode})", skip="rate-limit" in auth.evidence)
+                  source, chosen = ("fallback", anon) if fallback else ("github.token", auth)
+                  selected = f"{source} {chosen.tag}" if chosen.tag != "-" else "none"
+                  selections.append(f"- {repo} → {selected}")
+                  if repo == repos[0]:
+                      outcome = verdict(auth, anon)
+
+          lines.extend(["", f"**Liger-Kernel: {outcome}**", "", "Selected release", *selections])
+          report = "\n".join(lines)
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(report, file=summary)
+          if not matched:
+              raise SystemExit(1)

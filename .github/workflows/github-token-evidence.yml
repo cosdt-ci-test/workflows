@@ -1,4 +1,4 @@
-name: Liger-Kernel release authentication comparison
+name: Liger-Kernel API and Git comparison
 
 on:
   push:
@@ -12,126 +12,207 @@ jobs:
   compare:
     if: >-
       github.repository == 'cosdt-ci-test/workflows' &&
-      github.event.before == 'bbeed72bc92a2d734d171a69f2a41c26fd0833d7' &&
+      github.event.before == '87b91598590f20c13f44d1b9e651d9e2b0c8231d' &&
       !github.event.deleted
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 9
+    env:
+      TAG: v0.8.7
     steps:
-      - name: Compare three independent reads of the same public release
+      - name: Probe latest release and pinned recursive Git Tree independently
+        id: api
+        timeout-minutes: 2
         shell: python
         env:
-          ACTIONS_TOKEN: ${{ github.token }}
-          TEST_PAT: ${{ secrets.LIGER_TEST_PAT }}
+          TOKEN: ${{ github.token }}
         run: |
           import http.client
           import json
           import os
           import re
+          import signal
+          import sys
+
+          sys.excepthook = lambda *_: print("API probe failed. Details suppressed.")
+          token = os.environ.pop("TOKEN", "")
+          tag = os.environ["TAG"]
+          ip_denial = "organization has an IP allow list enabled"
+          version = re.compile(r"v?[0-9]{1,5}(?:\.[0-9]{1,5}){2}(?:[.-]?(?:rc|post|dev)[0-9]{1,4})?")
+
+          def deadline(*_):
+              raise TimeoutError
+
+          signal.signal(signal.SIGALRM, deadline)
+
+          def probe(name, path):
+              status = limit = remaining = retry = "-"
+              value = ""
+              conn = http.client.HTTPSConnection("api.github.com", timeout=15)
+              try:
+                  signal.alarm(40)  # Reserve time for the second endpoint even on a stalled read.
+                  conn.request("GET", "/repos/linkedin/Liger-Kernel/" + path, headers={
+                      "User-Agent": "github-token-evidence", "Authorization": f"Bearer {token}"})
+                  response = conn.getresponse()
+                  status = response.status
+                  def number(key):
+                      raw = response.getheader(key, "")
+                      return raw if re.fullmatch(r"[0-9]{1,8}", raw) else "-"
+                  limit = number("X-RateLimit-Limit")
+                  remaining = number("X-RateLimit-Remaining")
+                  retry = number("Retry-After")
+                  try:
+                      data = json.loads(response.read(8_000_000))
+                  except (ValueError, RecursionError):
+                      data = {}
+                  if not isinstance(data, dict):
+                      data = {}
+                  msg = data.get("message")
+                  msg = msg.lower() if isinstance(msg, str) else ""
+                  if status == 429 or (status == 403 and
+                          (remaining == "0" or retry != "-" or "rate limit" in msg)):
+                      result = "rate limit"
+                  elif status == 403 and re.search(r"\borganization has an ip allow list enabled\b", msg):
+                      result = ip_denial
+                  elif status == 403 and "organization" in msg and "ip allow list" in msg:
+                      result = "keywords: organization + IP allow list"
+                  elif status != 200:
+                      result = "HTTP error"
+                  elif name == "release":
+                      latest = data.get("tag_name")
+                      result = "missing/invalid tag"
+                      if isinstance(latest, str) and version.fullmatch(latest):
+                          value, result = latest, "OK"
+                  else:
+                      sha = data.get("sha")
+                      result = "missing/invalid tree"
+                      if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) and isinstance(data.get("tree"), list):
+                          value, result = sha, "truncated" if data.get("truncated") else "OK"
+              except (OSError, http.client.HTTPException, ValueError):
+                  result = "transport error"
+              finally:
+                  signal.alarm(0)
+                  conn.close()
+              state = "denied" if result == ip_denial else "ok" if result == "OK" else "failed"
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  print(f"{name}_row={status} | {result} | {value or '-'} | {limit} | {remaining} | {retry}", file=out)
+                  print(f"{name}={value}", file=out)
+                  print(f"{name}_state={state}", file=out)
+              return state
+
+          if not token:
+              sys.exit("Missing github.token. API probes not sent.")
+          release = probe("release", "releases/latest")
+          tree = probe("tree", f"git/trees/{tag}?recursive=1")
+          sys.exit(1 if "failed" in (release, tree) else 0)
+
+      # A failed probe must not suppress the next sample or the final report.
+      - name: Checkout pinned target with github.token
+        id: checkout
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        uses: actions/checkout@v6
+        with:
+          repository: linkedin/Liger-Kernel
+          ref: ${{ env.TAG }}
+          path: target
+          token: ${{ github.token }}
+          persist-credentials: false
+          show-progress: false
+
+      - name: Clone pinned tag anonymously outside the workspace
+        id: clone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/anonymous"
+          cd "$RUNNER_TEMP/anonymous"
+          env -i PATH=/usr/bin:/bin HOME="$PWD" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false \
+            git -c credential.helper= -c http.extraHeader= -c http.followRedirects=false \
+            -c core.hooksPath=/dev/null clone --quiet --depth=1 --single-branch --branch "$TAG" \
+            https://github.com/linkedin/Liger-Kernel.git repo >/dev/null 2>&1
+
+      - name: Verify pinned HEAD and root tree for each successful Git operation
+        if: ${{ !cancelled() }}
+        shell: python
+        env:
+          API: ${{ steps.api.outcome }}
+          RELEASE_ROW: ${{ steps.api.outputs.release_row }}
+          TREE_ROW: ${{ steps.api.outputs.tree_row }}
+          RELEASE_STATE: ${{ steps.api.outputs.release_state }}
+          TREE_STATE: ${{ steps.api.outputs.tree_state }}
+          LATEST: ${{ steps.api.outputs.release }}
+          TREE: ${{ steps.api.outputs.tree }}
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          CLONE: ${{ steps.clone.outcome }}
+        run: |
+          import os
+          import re
+          import subprocess
           import sys
           from datetime import datetime, timezone
 
-          # Never print exceptions that might contain headers or response data.
-          sys.excepthook = lambda *_: print("Unexpected diagnostic error. Details suppressed.")
-          actions = os.environ.pop("ACTIONS_TOKEN", "")
-          pat = os.environ.pop("TEST_PAT", "")
-          path = "/repos/linkedin/Liger-Kernel/releases/latest"
+          sys.excepthook = lambda *_: print("Verification failed. Details suppressed.")
+          e = os.environ
+          tag = e["TAG"]
           run = (f"https://github.com/cosdt-ci-test/workflows/actions/runs/"
-                 f"{os.environ['GITHUB_RUN_ID']}/attempts/{os.environ['GITHUB_RUN_ATTEMPT']}")
+                 f"{e['GITHUB_RUN_ID']}/attempts/{e['GITHUB_RUN_ATTEMPT']}")
+          missing = "- | unavailable | - | - | - | -"
           lines = [
-              "### Liger-Kernel authentication comparison",
-              f"GET `https://api.github.com{path}`", "",
-              f"[Run]({run}) · {datetime.now(timezone.utc).isoformat(timespec='seconds')} · `{os.environ['GITHUB_SHA']}`",
-              "", "This attempt only. TLS reuse compares consecutive requests. Egress IP was not measured.", "",
+              f"### linkedin/Liger-Kernel · pinned `{tag}`",
+              f"[Run]({run}) · {datetime.now(timezone.utc).isoformat(timespec='seconds')} · `{e['GITHUB_SHA']}`", "",
+              "| REST (github.token) | HTTP | Evidence | Tag or root tree | Limit | Remaining | Retry-After (s) |",
+              "|---|---|---|---|---|---|---|",
+              f"| releases/latest | {e['RELEASE_ROW'] or missing} |",
+              f"| git/trees/{tag}?recursive=1 | {e['TREE_ROW'] or missing} |", "",
+              "| Git | Step | Tag verification | HEAD | Root tree |",
+              "|---|---|---|---|---|",
           ]
 
-          def finish(message, failed):
-              report = "\n".join(lines + ["", f"**{message}**"])
-              print(report)
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                  print(report, file=summary)
-              raise SystemExit(int(failed))
-
-          if not actions or not pat:
-              finish("Missing credential. No requests sent.", True)
-          if actions == pat:
-              finish("Identical credentials. No requests sent.", True)
-          if not all(re.fullmatch(r"[A-Za-z0-9._~+/=-]+", t) for t in (actions, pat)):
-              finish("Invalid credential format. No requests sent.", True)
-
-          ip_block = "organization has an IP allow list enabled"
-          version = re.compile(r"v?[0-9]{1,5}(?:\.[0-9]{1,5}){1,2}"
-                               r"(?:[.-]?(?:rc|alpha|beta|post|dev)[0-9]{0,4})?")
-
-          def classify(status, data, remaining, retry, transport_error):
-              message = data.get("message")
-              msg = message.lower() if isinstance(message, str) else ""
-              if status == 429 or (status == 403 and (retry or remaining == "0" or "rate limit" in msg)):
-                  return "rate limit", "-"
-              if status == 401:
-                  return "unauthorized", "-"
-              if transport_error:
-                  return "transport error", "-"
-              if status == 403 and re.search(r"\borganization has an ip allow list enabled\b", msg):
-                  return ip_block, "-"
-              if status == 403 and "organization" in msg and "ip allow list" in msg:
-                  return "keywords only: organization + IP allow list", "-"
-              if status != 200:
-                  return "other HTTP error", "-"
-              tag = data.get("tag_name")
-              if isinstance(tag, str) and version.fullmatch(tag):
-                  return "OK", tag
-              return "missing/invalid tag", "-"
-
-          def number(value):
-              return value if re.fullmatch(r"[0-9]{1,8}", value) else "-"
-
-          lines += ["| Mode | HTTP | Evidence | Tag | Limit | Remaining | Retry-After (s) | TLS reused |",
-                    "|---|---|---|---|---|---|---|---|"]
-          # HTTPSConnection verifies TLS by default. No redirects, cookies, netrc or retries.
-          conn = http.client.HTTPSConnection("api.github.com", timeout=10)
-          previous = None
-          results = []
-          for mode, credential in (("github.token", actions), ("test PAT", pat), ("anonymous", None)):
-              headers = {"User-Agent": "github-token-evidence", "Accept": "application/vnd.github+json"}
-              if credential:
-                  headers["Authorization"] = f"Bearer {credential}"
-              status = limit = remaining = retry = reused = tag = "-"
-              data, transport_error = {}, False
-              try:
-                  conn.request("GET", path, headers=headers)
-                  if results:
-                      reused = "yes" if previous is not None and previous is conn.sock else "no"
-                  previous = conn.sock
-                  response = conn.getresponse()
-                  status = response.status
-                  limit = number(response.getheader("X-RateLimit-Limit", ""))
-                  remaining = number(response.getheader("X-RateLimit-Remaining", ""))
-                  retry = response.getheader("Retry-After", "")
-                  body = response.read(2_000_001)
-                  if not response.isclosed():
-                      conn.close()
+          def inspect(mode, outcome, path):
+              head = tree = ""
+              verified = "unavailable"
+              if outcome == "success" and os.path.isdir(path + "/.git"):
                   try:
-                      data = json.loads(body) if len(body) <= 2_000_000 else {}
-                  except (ValueError, RecursionError):
-                      data = {}
-              except (OSError, http.client.HTTPException):
-                  conn.close()
-                  transport_error = True
-              evidence, tag = classify(status, data if isinstance(data, dict) else {}, remaining, retry, transport_error)
-              lines.append(f"| {mode} | {status} | {evidence} | {tag} | {limit} | "
-                           f"{remaining} | {number(retry)} | {reused} |")
-              results.append(evidence)
-              if evidence == "rate limit":
-                  conn.close()
-                  finish("Inconclusive. Rate limit reached, no further requests.", True)
-          conn.close()
+                      ids = subprocess.check_output(
+                          ["/usr/bin/git", "rev-parse", "HEAD", "HEAD^{tree}", "refs/tags/" + tag + "^{commit}"],
+                          cwd=path, stderr=subprocess.DEVNULL, timeout=10, text=True,
+                          env={"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}).splitlines()
+                      if len(ids) == 3 and all(re.fullmatch(r"[0-9a-f]{40}", s) for s in ids):
+                          head, tree, pinned = ids
+                          verified = "match" if head == pinned else "MISMATCH"
+                  except (OSError, subprocess.SubprocessError, UnicodeError):
+                      pass
+              lines.append(f"| {mode} | {outcome} | {verified} | {head or '-'} | {tree or '-'} |")
+              return (head, tree) if verified == "match" else ("", "")
 
-          github_result, pat_result, anonymous = results
-          if anonymous != "OK" or any(r not in ("OK", ip_block) for r in results):
-              finish("Inconclusive. One or more controls lacked usable evidence.", True)
-          if pat_result == ip_block:
-              observation = "Both credentials" if github_result == ip_block else "Only the test PAT"
-              finish(f"{observation} received the organization IP denial. Anonymous read succeeded.", True)
-          if github_result == ip_block:
-              finish("Only github.token received the organization IP denial. PAT and anonymous reads succeeded.", False)
-          finish("All three reads succeeded. The IP denial was not reproduced.", False)
+          def compare(a, b):
+              if not a or not b:
+                  return "unavailable"
+              return "match" if a == b else "MISMATCH"
+
+          head, tree = inspect("checkout@v6 (github.token)", e["CHECKOUT"], "target")
+          anon_head, anon_tree = inspect("anonymous clone", e["CLONE"], e["RUNNER_TEMP"] + "/anonymous/repo")
+          checks = {"Git HEADs": compare(head, anon_head), "Git trees": compare(tree, anon_tree),
+                    "API vs checkout tree": compare(e["TREE"], tree),
+                    "API vs clone tree": compare(e["TREE"], anon_tree)}
+          lines.extend(["", f"- Latest vs pin (informational): {compare(e['LATEST'], tag)}"])
+          lines.extend(f"- {label}: {result}" for label, result in checks.items())
+          states = {"release": e["RELEASE_STATE"], "tree": e["TREE_STATE"]}
+          denied = [name for name, state in states.items() if state == "denied"]
+          valid = (e["API"] == "success" and all(s in ("ok", "denied") for s in states.values())
+                   and head == anon_head != "" and tree == anon_tree != ""
+                   and (states["tree"] == "denied" or e["TREE"] == tree))
+          if not valid:
+              verdict = "Incomplete or inconsistent evidence. See individual results."
+          elif denied:
+              verdict = f"Valid comparison. REST organization IP denial ({', '.join(denied)}). Both Git reads match."
+          else:
+              verdict = "All four reads succeeded. Both Git reads and the API root tree match."
+          report = "\n".join(lines + ["", f"**{verdict}**"])
+          print(report)
+          with open(e["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(report, file=summary)
+          sys.exit(0 if valid else 1)

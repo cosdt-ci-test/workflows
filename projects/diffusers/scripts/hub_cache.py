@@ -106,6 +106,7 @@ LIMIT = 1_200_000_000
 ORIGIN = "https://huggingface.co"
 MIRROR = "https://hf-mirror.com"
 MODELSCOPE = "modelscope"
+FILE_ONLY = {"VGG19": "model.safetensors", "DDPM_CONFIG_PATH": "config.json"}
 SINGLE = {"DINOV2_MODEL_PATH", "SDXL_VAE_PATH", "SD_VAE_PATH", "QWEN_MODEL_PATH"}
 UNET = {"unet", "vae", "text_encoder", "tokenizer", "scheduler"}
 # The same required components drive validation and the cold download filter.
@@ -129,7 +130,7 @@ COMPONENTS = {
 
 
 def required_components(key):
-    if key in SINGLE or key in ("DDPM_CONFIG_PATH", "VGG19"):
+    if key in SINGLE or key in FILE_ONLY:
         return set()
     return COMPONENTS.get(key, {"scheduler", "tokenizer", "text_encoder", "vae", "transformer"})
 
@@ -146,10 +147,8 @@ def fp16_components(example, args):
 def patterns(key, fp16):
     if key in DATASETS:
         return DATA_FILES.get(key), None
-    if key == "VGG19":
-        return ["model.safetensors"], None
-    if key == "DDPM_CONFIG_PATH":
-        return ["config.json"], None
+    if key in FILE_ONLY:
+        return [FILE_ONLY[key]], None
     ignore = ["*.onnx*", "*.ckpt", "*.msgpack", "*.fp16.*", "*.fp16-*.safetensors"]
     if key in SINGLE:
         return ["*.json", "*.txt", "*.model", "*.safetensors", "*.bin"], ignore + ["onnx/*"]
@@ -299,6 +298,10 @@ def component_config(name):
 def validate(root, key, fp16):
     if key in DATASETS:
         return validate_dataset(root, key)
+    # A full snapshot can include unused files such as ddpm_dummy's empty scheduler config.
+    if key in FILE_ONLY:
+        check_files([root / FILE_ONLY[key]], key)
+        return root
 
     components = required_components(key)
     if components and key != "GLIGEN":
@@ -308,7 +311,7 @@ def validate(root, key, fp16):
         except ValueError as exc:
             raise DamagedFiles({index}) from exc
     paths = {root / name / component_config(name) for name in components}
-    if key in SINGLE or key == "DDPM_CONFIG_PATH":
+    if key in SINGLE:
         paths.add(root / "config.json")
     if key == "QWEN_MODEL_PATH":
         paths.update((root / "tokenizer.json", root / "tokenizer_config.json"))
@@ -327,11 +330,8 @@ def validate(root, key, fp16):
                 if not (folder / name).is_file():
                     paths.add(folder / (name + ".index.json"))
     check_files(paths - {root / "model_index.json"}, key)
-    if not components:
-        if key == "VGG19":
-            check_files([root / "model.safetensors"], key)
-        elif key in SINGLE:
-            check_files(weight_files(root, False), key)
+    if key in SINGLE:
+        check_files(weight_files(root, False), key)
         return root
     if key == "KANDINSKY_DECODER_PATH" and MODELS["KANDINSKY_PRIOR_PATH"][0] not in read(
         root / "README.md"
